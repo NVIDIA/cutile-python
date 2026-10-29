@@ -48,6 +48,7 @@ version = {file = "src/cuda/tile_preview/VERSION"}
 where = ["src"]
 include = [
     "cuda.tile_preview",
+    "cuda.tile_preview._bytecode",
 ]
 
 [tool.setuptools.package-data]

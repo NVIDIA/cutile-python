@@ -5,14 +5,20 @@
 import enum
 from typing import Optional, Sequence, Tuple
 
-from .attribute import TaggedAttribute, OptimizationHints, AssumePredicate
-from .basic import encode_varint
+from .attribute import TaggedAttribute, OptimizationHints, AssumePredicate, Dictionary
+from .basic import encode_varint, UntaggedAttribute
 from .code_builder import (
     CodeBuilder, NestedBlockBuilder, Value, encode_optional_operand,
     encode_unsized_variadic_operands, encode_sized_variadic_operands, encode_operand
 )
 from .type import encode_typeid, encode_sized_typeid_seq, TypeId
 from .version import BytecodeVersion
+
+
+class Access(enum.Enum):
+    In = b"\x00"
+    Out = b"\x01"
+    InOut = b"\x02"
 
 
 class AccumOverflow(enum.Enum):
@@ -89,6 +95,11 @@ class MemoryScope(enum.Enum):
     TL_BLK = b"\x00"
     DEVICE = b"\x01"
     SYS = b"\x02"
+
+
+class MemorySpace(enum.Enum):
+    LOCAL = b"\x00"
+    SMEM = b"\x01"
 
 
 class MultimemReductionKind(enum.Enum):
@@ -2349,7 +2360,69 @@ def encode_PreviewCallOp(  # preview
     return code_builder.new_op(len(result_types))
 
 
+def encode_PreviewExternImplOp(  # preview
+    code_builder: CodeBuilder,
+    sym_name: str,  # preview
+    implements: str,  # preview
+    const_params: Optional[Sequence[TaggedAttribute]],  # preview
+    const_args: Optional[Sequence[TaggedAttribute]],  # preview
+    function_type: TypeId,  # preview
+    arg_attrs: Optional[Sequence[TaggedAttribute]],  # preview
+    res_attrs: Optional[Sequence[TaggedAttribute]],  # preview
+    scratch_smem: Optional[UntaggedAttribute],  # preview
+    config: Optional[Dictionary],  # preview
+    arch: Optional[Sequence[TaggedAttribute]],  # preview
+    frontendABI: Optional[Dictionary],  # preview
+    synchronization: Synchronization,  # preview
+    provider_score: Optional[int],  # preview
+    no_effects: bool,  # preview
+    speculatable: bool,  # preview
+) -> NestedBlockBuilder:
+    _buf = code_builder.buf
+    # Opcode
+    encode_varint(16388, _buf)
+    # Flags
+    encode_varint((const_params is not None)
+                  | ((const_args is not None) << 1)
+                  | ((arg_attrs is not None) << 2)
+                  | ((res_attrs is not None) << 3)
+                  | ((scratch_smem is not None) << 4)
+                  | ((config is not None) << 5)
+                  | ((arch is not None) << 6)
+                  | ((frontendABI is not None) << 7)
+                  | ((synchronization is not None) << 8)
+                  | ((provider_score is not None) << 9)
+                  | (bool(no_effects) << 10)
+                  | (bool(speculatable) << 11), _buf)
+    # Attributes
+    code_builder.encode_opattr_str(sym_name)
+    code_builder.encode_opattr_str(implements)
+    if const_params is not None:
+        code_builder.encode_opattr_array(const_params)
+    if const_args is not None:
+        code_builder.encode_opattr_array(const_args)
+    code_builder.encode_opattr_typeid(function_type)
+    if arg_attrs is not None:
+        code_builder.encode_opattr_array(arg_attrs)
+    if res_attrs is not None:
+        code_builder.encode_opattr_array(res_attrs)
+    if scratch_smem is not None:
+        code_builder.encode_opattr_untagged(UntaggedAttribute, scratch_smem)
+    if config is not None:
+        code_builder.encode_opattr_dictionary(config)
+    if arch is not None:
+        code_builder.encode_opattr_array(arch)
+    if frontendABI is not None:
+        code_builder.encode_opattr_dictionary(frontendABI)
+    if synchronization is not None:
+        code_builder.encode_opattr_enum(Synchronization, synchronization)
+    if provider_score is not None:
+        code_builder.encode_opattr_int(provider_score)
+    return code_builder.new_op_with_nested_blocks(0, 1)
+
+
 __all__ = [
+    'Access',
     'AccumOverflow',
     'AtomicRMWMode',
     'ComparisonOrdering',
@@ -2359,6 +2432,7 @@ __all__ = [
     'IntegerOverflow',
     'MemoryOrderingSemantics',
     'MemoryScope',
+    'MemorySpace',
     'MultimemReductionKind',
     'RoundingMode',
     'Signedness',
@@ -2475,4 +2549,5 @@ __all__ = [
     'encode_XOrIOp',
     'encode_YieldOp',
     'encode_PreviewCallOp',
+    'encode_PreviewExternImplOp',
 ]

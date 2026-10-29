@@ -35,7 +35,7 @@ from cuda.tile._ir.type import (
 )
 from cuda.tile._ir2bytecode import BytecodeContext, dtype_typeid
 
-from . import _attribute as preview_attribute
+from ._bytecode import attribute as preview_attribute
 from cuda.tile._bytecode import encodings
 from ._stub import foreign_call
 from ._types import Tilelib
@@ -47,11 +47,11 @@ def _constant_attributes(ctx: BytecodeContext, values: tuple[object, ...]):
         if isinstance(value, bool):
             raise TileTypeError("boolean foreign-call constant parameters are not supported")
         if isinstance(value, int):
-            attrs.append(preview_attribute.PreviewExprInt(value))
+            attrs.append(preview_attribute.SymbolicExprInt(value))
         elif isinstance(value, str):
-            attrs.append(preview_attribute.PreviewExprConstStr(value))
+            attrs.append(preview_attribute.SymbolicExprConstStr(value))
         elif isinstance(value, DType):
-            attrs.append(preview_attribute.PreviewConcreteType(dtype_typeid(ctx.type_table, value)))
+            attrs.append(preview_attribute.ConcreteType(dtype_typeid(ctx.type_table, value)))
         else:
             raise TileTypeError(
                 "foreign-call constant parameters must be integers, strings, or dtypes"

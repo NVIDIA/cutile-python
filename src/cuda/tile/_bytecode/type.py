@@ -5,7 +5,9 @@
 import enum
 from typing import Sequence
 
-from .basic import encode_varint, encode_int_list
+from .basic import (
+    encode_varint, encode_int_list, StringTable, TaggedAttribute, UntaggedAttribute
+)
 from .type_base import TypeId, _TypeTableBase, encode_sized_typeid_seq, PaddingValue, PtrAttr
 from .type_base import encode_typeid as encode_typeid  # noqa: F401
 from .version import BytecodeVersion
@@ -28,6 +30,11 @@ class SimpleType(enum.Enum):
     F8E8M0FNU = b"\x12"  # since 13.2
     F4E2M1FN = b"\x13"  # since 13.3
     I4 = b"\x16"  # since 13.3
+    DTypeParam = b"\xd3\x01"  # preview
+    ShapeParam = b"\xd4\x01"  # preview
+    StringParam = b"\xd5\x01"  # preview
+    Index = b"\xd6\x01"  # preview
+    None_ = b"\xd7\x01"  # preview
     F8E5M3FNU = b"\x82\x01"  # since 13.4
 
 
@@ -39,6 +46,8 @@ class _CompositeType(enum.Enum):
     Function = b"\x10"
     GatherScatterView = b"\x14"  # since 13.3
     StridedView = b"\x15"  # since 13.3
+    Symbolic = b"\xd1\x01"  # preview
+    Fragment = b"\xd2\x01"  # preview
 
 
 # Predefined type IDs
@@ -47,9 +56,10 @@ I32_TYPE_ID = TypeId(1)
 
 
 class TypeTable(_TypeTableBase):
-    def __init__(self, version: BytecodeVersion):
+    def __init__(self, version: BytecodeVersion, string_table: StringTable):
         super().__init__()
         self.version = version
+        self._string_table = string_table
         self._predefine(SimpleType.I1._value_, I1_TYPE_ID)
         self._predefine(SimpleType.I32._value_, I32_TYPE_ID)
 
@@ -178,6 +188,29 @@ class TypeTable(_TypeTableBase):
         encode_varint(tensor_view.type_id, buf)
         encode_int_list(dim_map, 4, buf)
         buf.extend(padding_value._value_)
+        return self[bytes(buf)]
+
+    def symbolic(self, expr: TaggedAttribute) -> TypeId:
+        buf = bytearray(_CompositeType.Symbolic._value_)
+        expr.encode_tagged(self._string_table, buf)
+        return self[bytes(buf)]
+
+    def fragment(self,
+                 symbolicShape: TaggedAttribute,
+                 shape: Sequence[int],
+                 element_type: TypeId,
+                 memory_space: UntaggedAttribute,
+                 mem_layout: TaggedAttribute,
+                 fragmap: TaggedAttribute,
+                 alignment: TaggedAttribute) -> TypeId:
+        buf = bytearray(_CompositeType.Fragment._value_)
+        symbolicShape.encode_tagged(self._string_table, buf)
+        encode_int_list(shape, 8, buf)
+        encode_varint(element_type.type_id, buf)
+        memory_space.encode_untagged(self._string_table, buf)
+        mem_layout.encode_tagged(self._string_table, buf)
+        fragmap.encode_tagged(self._string_table, buf)
+        alignment.encode_tagged(self._string_table, buf)
         return self[bytes(buf)]
 
     def function(self, parameter_types: Sequence[TypeId], result_types: Sequence[TypeId]) -> TypeId:

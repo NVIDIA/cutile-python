@@ -6,7 +6,7 @@ import enum
 from dataclasses import dataclass
 from typing import Optional, Sequence, Mapping
 
-from .basic import encode_varint, StringTable, encode_signed_varint
+from .basic import encode_varint, StringTable, encode_signed_varint, TaggedAttribute
 from .type import TypeId, encode_typeid, I32_TYPE_ID, SimpleType, TypeTable
 from .float import float_bit_size
 
@@ -24,11 +24,6 @@ class AttributeTag(enum.Enum):
     Dictionary = b"\x0a"
     OptimizationHints = b"\x0b"
     Bounded = b"\x0c"
-
-
-class TaggedAttribute:
-    def encode_tagged(self, string_table: StringTable, buf: bytearray):
-        raise NotImplementedError(f"encode_tagged() must be implemented for {type(self)}")
 
 
 @dataclass

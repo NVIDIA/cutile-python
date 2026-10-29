@@ -34,6 +34,16 @@ class StringTable(Table[bytes, StringId]):
         return id.string_id
 
 
+class TaggedAttribute:
+    def encode_tagged(self, string_table: StringTable, buf: bytearray):
+        raise NotImplementedError(f"encode_tagged() must be implemented for {type(self)}")
+
+
+class UntaggedAttribute:
+    def encode_untagged(self, string_table: StringTable, buf: bytearray):
+        raise NotImplementedError(f"encode_untagged() must be implemented for {type(self)}")
+
+
 def encode_varint(x: int, buf: bytearray):
     assert x >= 0
     for i in range((x.bit_length() - 1) // 7):

@@ -57,7 +57,7 @@ class BytecodeWriter:
         self._string_table = StringTable()
         self._debug_attr_table = DebugAttrTable(self._string_table, version)
         self._constant_table = ConstantTable()
-        self._type_table = TypeTable(version)
+        self._type_table = TypeTable(version, self._string_table)
         self._global_section = GlobalSection(self._string_table, self._constant_table, version)
         self.version = version
 

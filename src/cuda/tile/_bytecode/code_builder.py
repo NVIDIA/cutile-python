@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Optional, List, Sequence, Tuple
 
-from .attribute import TaggedAttribute, OptimizationHints, encode_dictionary_untagged
+from .attribute import TaggedAttribute, OptimizationHints, Dictionary, encode_dictionary_untagged
 from .basic import encode_varint, encode_int_list, StringTable
 from .constant import ConstantTable
 from .debug_info import DebugAttrId
@@ -125,6 +125,13 @@ class CodeBuilder:
     def encode_opattr_tagged(self, attr_class, val):
         assert isinstance(val, attr_class)
         val.encode_tagged(self.string_table, self.buf)
+
+    def encode_opattr_untagged(self, attr_class, val):
+        assert isinstance(val, attr_class)
+        val.encode_untagged(self.string_table, self.buf)
+
+    def encode_opattr_dictionary(self, val: Dictionary):
+        encode_dictionary_untagged(val.items, self.string_table, self.buf)
 
     def encode_opattr_dense_typed_elements(self, val: bytes):
         cid = self.constant_table.dense_constant(val)
