@@ -572,3 +572,86 @@ Scalar Annotations
 
    Alias of :py:data:`cuda.tile.ScalarInt64`. Makes an integer parameter use
    ``int64``.
+
+
+Conversion Instructions
+-----------------------
+
+Conversion instructions change the dtype or the precision of a value.
+There are four kinds:
+
+* **Generic conversion.** ``convert`` converts a scalar to a new dtype. It
+  infers the source dtype from the argument and takes the destination
+  ``dtype`` explicitly. Source and destination dtypes must be different.
+  Use ``rounding_mode``, ``saturation_mode``, ``flush_to_zero`` and ``relu``
+  to control the result.
+* **Rounding.** ``round`` rounds a float to a whole value and keeps the dtype.
+* **Packed conversion.** Functions such as ``convert_f32x2_to_f8x2`` convert
+  two values at a time. They take and return ``Vector`` operands except for
+  FP4 pairs which use packed ``float4_e2m1fn_x2`` values. The low
+  nibble holds element zero.
+* **Stochastic conversion.** These forms round with random bits. You must
+  give ``random_bits`` explicitly. Stochastic FP4 quad conversions return a
+  length-two vector of packed bytes.
+
+Scaled conversions apply a ``float8_e8m0fnu`` scale to the values. S2F6 uses
+``fixed8_s2f6``, an opaque eight-bit fixed-point encoding with conversion and
+bitcast support.
+
+Format arguments and instruction modifiers are compile-time constants.
+
+For example, inside a kernel::
+
+    values = cl.Vector(x, y)  # float32, length two
+    narrow = cl.convert_f32x2_to_f8x2(values, cl.float8_e4m3fn)
+    halves = cl.convert_f8x2_to_f16x2(narrow)  # halves[0] corresponds to x
+    rounded = cl.round(x, rounding_mode=cl.RoundingMode.RN)  # keeps the dtype
+    integer = cl.convert(x, dtype=cl.int32, rounding_mode=cl.RoundingMode.RN)
+
+.. autosummary::
+   :toctree: generated
+
+   round
+   convert
+   convert_f32x2_to_f16x2
+   convert_f32x2_to_bf16x2
+   convert_f32x2_to_f8x2
+   convert_f32x2_to_f4x2
+   convert_f16x2_to_f8x2
+   convert_f16x2_to_f4x2
+   convert_bf16x2_to_f8x2
+   convert_bf16x2_to_f4x2
+   convert_f8x2_to_f16x2
+   convert_f4x2_to_f16x2
+   convert_f32x4_to_f8x4_stochastic
+   convert_f32x4_to_f4x4_stochastic
+   convert_f32x2_to_f16x2_stochastic
+   convert_f32x2_to_bf16x2_stochastic
+   convert_f32x2_to_ue8m0x2
+   convert_bf16x2_to_ue8m0x2
+   convert_ue8m0x2_to_bf16x2
+   convert_f32x2_to_s2f6x2_scaled
+   convert_bf16x2_to_s2f6x2_scaled
+   convert_s2f6x2_to_bf16x2_scaled
+   convert_f8x2_to_bf16x2
+   convert_f8x2_to_bf16x2_scaled
+   convert_f4x2_to_bf16x2
+   convert_f4x2_to_bf16x2_scaled
+   convert_f32x2_to_f8x2_scaled
+   convert_f32x2_to_f4x2_scaled
+   convert_f16x2_to_f8x2_scaled
+   convert_f16x2_to_f4x2_scaled
+   convert_bf16x2_to_f8x2_scaled
+   convert_bf16x2_to_f4x2_scaled
+   convert_f32x2_to_s2f6x2
+   convert_bf16x2_to_s2f6x2
+   convert_s2f6x2_to_bf16x2
+   convert_f32x2_to_ue5m3x2
+   convert_f32x2_to_ue5m3x2_scaled
+   convert_f16x2_to_ue5m3x2
+   convert_f16x2_to_ue5m3x2_scaled
+   convert_bf16x2_to_ue5m3x2
+   convert_bf16x2_to_ue5m3x2_scaled
+   convert_ue5m3x2_to_f16x2
+   convert_ue5m3x2_to_bf16x2
+   convert_ue5m3x2_to_bf16x2_scaled

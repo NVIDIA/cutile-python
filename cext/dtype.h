@@ -159,6 +159,7 @@ struct DTypeObject {
 
 #define FOREACH_BASIC_DTYPE(X) \
     FOREACH_NUMERIC_DTYPE(X) \
+    X(fixed8_s2f6, 8, false, "An opaque dtype representing signed fixed-point S2F6 encoding.") \
     X(mbarrier, 64, false, "An opaque dtype representing an mbarrier state.") \
     X(cluster_launch_control_token, 128, false, \
             "An opaque dtype representing a cluster launch control token value.") \

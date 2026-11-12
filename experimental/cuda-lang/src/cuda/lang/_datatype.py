@@ -48,11 +48,13 @@ from cuda.tile._cext import (
     mbarrier, cluster_launch_control_token, float6_e2m3fn, float6_e3m2fn,
     tensor_map_descriptor,
     float4_e2m1fn_x2,
+    fixed8_s2f6, float8_e5m3fnu,
 )
 
 
 _int128 = _cext._int128
 
+float8_ue5m3 = float8_e5m3fnu
 
 arithmetic_float_dtypes = (
     float16,
@@ -62,6 +64,7 @@ arithmetic_float_dtypes = (
 )
 
 non_arithmetic_float_dtypes = (
+    float8_ue5m3,
     tfloat32,
     float8_e4m3fn,
     float8_e5m2,
@@ -149,6 +152,8 @@ __all__ = [
     "float8_e5m2",
     "float8_e8m0fnu",
     "float4_e2m1fn_x2",
+    "fixed8_s2f6",
+    "float8_ue5m3",
     "mbarrier",
     "tensor_map_descriptor",
     "cluster_launch_control_token",
