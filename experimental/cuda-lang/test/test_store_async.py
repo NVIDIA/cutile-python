@@ -6,8 +6,9 @@ import pytest
 
 import cuda.lang as cl
 import cuda.lang._datatype as datatype
+from cuda.lang.compilation import KernelSignature
 
-from .util import compile_kernel
+from .util import compile_kernel, make_symbolic_scalar
 
 HOPPER_TARGET = {"gpu_name": "sm_90", "arch": "compute_90"}
 SM100_TARGET = {"gpu_name": "sm_100a", "arch": "compute_100a"}
@@ -69,12 +70,14 @@ def test_store_async_global(dtype):
         (cl.MemoryScope.SYS, True, "multimem.st.async.release.sys"),
     ),
 )
-def test_store_async_global_mode(scope, is_multimem, instruction):
-    def kernel():
-        ptr = cl.shared_array(1, cl.int32).pointer()
+@pytest.mark.parametrize("dtype", (cl.int8, cl.uint8, cl.bool_, cl.int32))
+def test_store_async_global_mode(scope, is_multimem, instruction, dtype):
+    def kernel(value):
+        ptr = cl.shared_array(1, dtype).pointer()
         ptr = cl.address_space_cast(ptr, cl.MemorySpace.GENERIC)
-        cl.store_async_global(ptr, 1, scope=scope, is_multimem=is_multimem)
+        cl.store_async_global(ptr, value, scope=scope, is_multimem=is_multimem)
 
     compile_kernel(
-        kernel, assert_in_ptx=f"{instruction}.global.b32", **SM100_TARGET
+        kernel, signature=KernelSignature([make_symbolic_scalar(dtype)]),
+        assert_in_ptx=f"{instruction}.global.b{dtype.bitwidth}", **SM100_TARGET
     )

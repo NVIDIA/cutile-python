@@ -603,6 +603,16 @@ def _inline_ptx(ptx_code: str, /, *args: Scalar | Pointer | DType) -> tuple:
             - ``p``: pointer value, or a pointer dtype for an output
         - ``p`` is not in CUDA C++'s inline ptx. The compiler selects the
           correct register size for the pointer based on its address space.
+        - ``cl.float16`` and ``cl.bfloat16`` inputs and outputs use 16-bit integer
+          asm operands (``h``); ``cl.tfloat32`` uses 32-bit integer asm operands (``r``).
+          The compiler inserts bitcasts that preserve the encodings and restores
+          the requested output dtypes.
+        - For non-boolean 8-bit dtypes, ``%N`` placeholders refer to local ``.b8``
+          registers containing the value's bit pattern, including FP8 encodings.
+          The compiler passes these values through 16-bit inline-assembly operands
+          and inserts conversions to and from the local byte registers. For instructions
+          requiring wider registers, use inputs and output dtypes of the required width.
+        - Boolean inputs and outputs use ``.pred`` registers.
         - Use ``%0``, ``%1``, and so on for operands. Escape literal percent
           signs with a second percent sign, as in ``%%clock``.
 

@@ -57,65 +57,81 @@ def _require_arg(arg: Var) -> Var[TensorLikeTy] | datatype.DType:
     return arg
 
 
-SUPPORTED_BITWIDTHS = (16, 32, 64, 128)
+SUPPORTED_BITWIDTHS = (8, 16, 32, 64, 128)
+_PTX_BITCAST_DTYPES = {
+    datatype.float16: datatype.uint16,
+    datatype.bfloat16: datatype.uint16,
+    datatype.tfloat32: datatype.uint32,
+}
 
 
 def inline_ptx(ptx_code: str, *args: Var | datatype.DType) -> tuple[Var, ...]:
     inputs = []
     result_types = []
     arg_pieces = []
-    result_converters = []
-    for arg in args:
-        if isinstance(arg, datatype.DType):
-            arg_pieces.append(InlineAsmOutput(len(result_types)))
-            ptx_dtype, _, from_ptx = _to_supported_dtype(arg)
-            result_types.append(PointerTy(ptx_dtype)
-                                if is_pointer_dtype(ptx_dtype) else ScalarTy(ptx_dtype))
-            result_converters.append(from_ptx)
+    result_dtypes = {}
+    prefix = []
+    suffix = []
+    for index, arg in enumerate(args):
+        is_output = isinstance(arg, datatype.DType)
+        dtype = arg if is_output else arg.get_type().tensor_dtype()
+        if dtype.bitwidth not in SUPPORTED_BITWIDTHS:
+            raise TypeCheckingError(f"{dtype.bitwidth}-bit arguments are not supported")
+        piece = (InlineAsmOutput(len(result_types)) if is_output
+                 else InlineAsmInput(len(inputs)))
+        transport_dtype = _PTX_BITCAST_DTYPES.get(dtype, dtype)
+
+        if dtype.bitwidth == 8 and dtype != datatype.bool_:
+            # Inline asm transports bytes through 16-bit operands, but the supplied
+            # PTX sees byte registers regardless of the instruction's operand rules.
+            register = f"__cuda_lang_byte_{index}"
+            prefix.append(f".reg .b8 {register};\n")
+            transport_dtype = datatype.integer_dtype(16, signed=datatype.is_signed(dtype))
+            if is_output:
+                suffix.extend(("cvt.u16.u8 ", piece, f", {register};\n"))
+            else:
+                prefix.extend((f"cvt.u8.u16 {register}, ", piece, ";\n"))
+            arg_pieces.append(register)
         else:
-            arg_pieces.append(InlineAsmInput(len(inputs)))
-            dtype = arg.get_type().tensor_dtype()
-            ptx_dtype, to_ptx, _ = _to_supported_dtype(dtype)
-            arg = to_ptx(arg)
+            arg_pieces.append(piece)
+
+        if transport_dtype != dtype:
+            if is_output:
+                result_dtypes[piece.index] = dtype
+            else:
+                arg = _convert_ptx_operand(arg, transport_dtype)
+
+        if is_output:
+            result_types.append(PointerTy(transport_dtype) if is_pointer_dtype(transport_dtype)
+                                else ScalarTy(transport_dtype))
+        else:
             inputs.append(arg)
 
     text = _parse_inline_asm_text(ptx_code, arg_pieces)
-    results = add_operation_variadic(
+    if prefix:
+        text = ("{\n", *prefix, *text, "\n", *suffix, "}\n")
+    results = list(add_operation_variadic(
         InlinePTX,
         tuple(result_types),
         text=text,
         inputs=tuple(inputs),
-    )
-    return tuple(conv(x) for x, conv in zip(results, result_converters, strict=True))
+    ))
+    for index, dtype in result_dtypes.items():
+        results[index] = _convert_ptx_operand(results[index], dtype)
+    return tuple(results)
 
 
-def _to_supported_dtype(dtype: datatype.DType):
-    if dtype.bitwidth not in (8, 16, 32, 64, 128):
-        raise TypeCheckingError(f"{dtype.bitwidth}-bit arguments are not supported")
+def _convert_ptx_operand(x: Var, dtype: datatype.DType) -> Var:
+    """Convert to/from integer asm operands without changing floating-point encodings."""
+    from .core_api_impl import bitcast
 
-    if dtype.bitwidth == 8 and dtype != datatype.bool_:
-        from .core_api_impl import bitcast
-        target_dtype = datatype.integer_dtype(dtype.bitwidth, signed=datatype.is_signed(dtype))
-
-        if is_integral(dtype):
-            int_dtype = dtype
-        else:
-            int_dtype = datatype.integer_dtype(dtype.bitwidth, signed=False)
-
-        def to_ptx(x: Var):
-            if dtype != int_dtype:
-                x = bitcast(x, int_dtype)
-            return astype(x, target_dtype)
-
-        def from_ptx(x: Var):
-            x = astype(x, int_dtype)
-            if dtype != int_dtype:
-                x = bitcast(x, dtype)
-            return x
-
-        return target_dtype, to_ptx, from_ptx
-
-    return dtype, lambda x: x, lambda x: x
+    source_dtype = x.get_type().tensor_dtype()
+    if not is_integral(source_dtype):
+        x = bitcast(x, datatype.integer_dtype(source_dtype.bitwidth, signed=False))
+    int_dtype = (dtype if is_integral(dtype)
+                 else datatype.integer_dtype(dtype.bitwidth, signed=False))
+    x = astype(x, int_dtype)
+    return x if dtype == int_dtype else bitcast(x, dtype)
 
 
 # Match either a placeholder (e.g. %123), an escaped percent sign (%%), a stray %, or the end.
@@ -123,7 +139,7 @@ _PLACEHOLDER_REGEX = re.compile("%([0-9]+|%?)|$")
 
 
 def _parse_inline_asm_text(text: str,
-                           args: Sequence[InlineAsmInput | InlineAsmOutput]
+                           args: Sequence[InlineAsmPiece]
                            ) -> tuple[InlineAsmPiece]:
     start = 0
     pieces = []
