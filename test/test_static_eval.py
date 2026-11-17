@@ -253,6 +253,18 @@ def test_prohibit_walrus():
         ct.launch(torch.cuda.current_stream(), (1,), kernel, (x,))
 
 
+def test_prohibit_walrus_in_comprehension():
+    @ct.kernel
+    def kernel(x):
+        ct.static_eval([(y := v) for v in range(3)])  # noqa: F841
+
+    x = torch.zeros((), dtype=torch.int32, device="cuda:0")
+    with pytest.raises(ct.TileSyntaxError,
+                       match=re.escape("static_eval() expression attempted"
+                                       " to modify a local variable 'y'")):
+        ct.launch(torch.cuda.current_stream(), (1,), kernel, (x,))
+
+
 def test_too_many_args():
     @ct.kernel
     def kernel(x):

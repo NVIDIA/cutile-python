@@ -405,6 +405,26 @@ def test_tuple_comprehension_duplicate_induction_var():
     assert y.tolist() == [0, 1, 2, 3] * 3
 
 
+def test_tuple_comprehension_nested_target_not_leaked_to_outer():
+    @ct.kernel
+    def kernel(x):
+        y = 7
+        # The inner comprehension's `y` must not shadow the outer `y` in the outer element
+        result = tuple((y, tuple(y for y in ct.static_iter(range(2))))
+                       for j in ct.static_iter(range(2)))
+        idx = 0
+        for outer_y, inner in ct.static_iter(result):
+            ct.scatter(x, idx, outer_y)
+            idx += 1
+            for v in ct.static_iter(inner):
+                ct.scatter(x, idx, v)
+                idx += 1
+
+    x = torch.zeros(6, dtype=torch.int32, device="cuda:0")
+    ct.launch(torch.cuda.current_stream(), (1,), kernel, (x,))
+    assert x.tolist() == [7, 0, 1, 7, 0, 1]
+
+
 def test_tuple_comprehension_with_if():
     @ct.kernel
     def kernel(x, y):

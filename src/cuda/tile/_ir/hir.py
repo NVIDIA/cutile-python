@@ -34,9 +34,6 @@ class Function:
     # For each function parameter, its location (same length as `param_local_indices`)
     param_locs: tuple[Loc, ...]
 
-    # List of all function definitions nested directly inside this function.
-    nested_functions: "tuple[Function, ...]"
-
     # Pre-computed view of captured locals: for each non-negative `depth` strictly less than this
     # function's depth, the list of all local variable indices captured by this function.
     # Empty when this is a top-level function.

@@ -4,20 +4,19 @@
 
 import ast
 import inspect
-import itertools
 import operator
 from collections import defaultdict
 from contextlib import contextmanager
-from dataclasses import dataclass
 from enum import Enum, auto
 from functools import lru_cache, cache
-from typing import List, NamedTuple, Sequence, Any, Dict, Type, Callable, Mapping
+from typing import List, Sequence, Any, Dict, Type, Callable, Mapping
 
 from cuda.tile._exception import TileSyntaxError, Loc, FunctionDesc, make_static_exception
 from cuda.tile._execution import is_function_wrapper, stub_aliases
 from cuda.tile._ir import hir, hir_stubs
 from cuda.tile._ir.type import ClosureDefaultPlaceholder, FormattedPiece, StringFormat
-from cuda.tile._passes.ast_util import ast_get_all_local_names
+from cuda.tile._passes.ast_util import compute_lexical_scopes, LocalSlot, CapturedSlot, \
+    LexicalScope, FunctionInfo, ResolvedName
 from cuda.tile._stub import static_eval, static_assert, static_iter, static_exception
 
 from cuda.tile._cext import HirBuilder, HirValue, HirLabel, HirStarred
@@ -79,28 +78,11 @@ def get_function_hir(pyfunc: Callable, mode: HirMode) -> hir.Function:
     filename = inspect.getfile(pyfunc)
     desc = FunctionDesc(func_def.name, filename, first_line, func_def.col_offset + 1,
                         is_entry=mode == HirMode.ENTRY_POINT)
-    local_names, _, _ = ast_get_all_local_names(func_def)
-    ctx = _Context(filename, first_line, desc, func_def, func_globals, local_names, mode,
-                   func_depth=0)
+    all_scopes = compute_lexical_scopes(func_def)
+    ctx = _Context(filename, first_line, desc, func_def, func_globals, all_scopes, mode, ())
     signature = inspect.signature(pyfunc)
     ret = _get_function_hir_inner(signature, ctx)
-    _set_enclosing_local_names(ret, ())
     return ret
-
-
-# Resolved position of a named variable.
-#
-# If `depth` is less than the depth of the current function,
-# then this is a captured local variable of an enclosing function.
-# In this case, the local variable name can be found in
-# `hir.Function.enclosing_local_names[depth][index]`.
-#
-# If `depth` is equal to the depth of the current function, then this is a local variable.
-# In this case, the local variable name can be found in `hir.Function.local_names[index]`.
-@dataclass(frozen=True)
-class ResolvedName:
-    depth: int
-    index: int
 
 
 # Translate the 1-based line and 0-based column numbers of the chunk we passed to the
@@ -120,36 +102,37 @@ def _fix_line_and_column_numbers(tree: ast.AST, first_line: int):
             node.end_col_offset -= 1
 
 
-def _set_enclosing_local_names(func: hir.Function,
-                               enclosing_local_names: tuple[tuple[str, ...], ...]):
-    func.enclosing_local_names = enclosing_local_names
-    new_enclosing = enclosing_local_names + (func.local_names,)
-    for nested_func in func.nested_functions:
-        _set_enclosing_local_names(nested_func, new_enclosing)
-
-
 def _get_function_hir_inner(signature: inspect.Signature, ctx: "_Context") -> hir.Function:
     func_def = ctx.function_ast
     assert isinstance(func_def, ast.FunctionDef | ast.Lambda)
     _ast2hir(func_def, ctx)
     all_ast_args = _get_all_parameters(func_def, ctx)
     param_names = tuple(p.arg for p in all_ast_args)
-    local_names = tuple(ctx._own_local_names)
+    all_local_names = tuple(ctx.lexical_scope.function_info.local_names + ctx.extra_locals_names)
     return hir.Function(
         desc=ctx.function_desc,
         program=ctx._hir_builder.build(),
         signature=signature,
-        local_names=local_names,
-        param_local_indices=tuple(ctx.name_to_local_idx[name] for name in param_names),
+        local_names=all_local_names,
+        param_local_indices=tuple(_name_to_local_idx(ctx, name) for name in param_names),
         param_locs=tuple(ctx.get_loc(p) for p in all_ast_args),
-        nested_functions=tuple(ctx.nested_functions),
-        captures_by_depth=tuple(
-            tuple(sorted({rn.index for rn in ctx.captured_rns if rn.depth == d}))
-            for d in range(ctx._func_depth)
-        ),
-        enclosing_local_names=(),  # to be filled later
+        captures_by_depth=_sort_captures_by_depth(ctx.lexical_scope.function_info),
+        enclosing_local_names=ctx.enclosing_local_names,
         stored_indices_by_block=dict(ctx.stored_indices_by_block),
     )
+
+
+def _sort_captures_by_depth(function_info: FunctionInfo):
+    return tuple(
+        tuple(sorted(cap.index for cap in function_info.captures if cap.depth == d))
+        for d in range(function_info.depth)
+    )
+
+
+def _name_to_local_idx(ctx: "_Context", name: str) -> int:
+    resolved_name = ctx.lexical_scope.resolve_name(name)
+    assert isinstance(resolved_name, LocalSlot)
+    return resolved_name.index
 
 
 class LoopKind(Enum):
@@ -161,52 +144,43 @@ class LoopKind(Enum):
 class _Context:
     def __init__(self, filename: str, first_line: int, function_desc: FunctionDesc,
                  function_ast: ast.FunctionDef | ast.Lambda,
-                 frozen_globals: Mapping[str, Any], local_names: set[str], mode: HirMode,
-                 func_depth: int = 0,
-                 outer_rns: Dict[str, ResolvedName] | None = None,
-                 own_locals: set[str] | None = None):
+                 frozen_globals: Mapping[str, Any],
+                 all_scopes: Mapping[ast.AST, LexicalScope],
+                 mode: HirMode,
+                 enclosing_local_names: tuple[tuple[str, ...], ...]):
         self.filename = filename
         self.first_line = first_line
         self.function_desc = function_desc
         self.function_ast = function_ast
         self.frozen_globals = frozen_globals
-        self.local_names = local_names
+        self.lexical_scope = all_scopes[function_ast]
+        self.all_scopes = all_scopes
         self.mode = mode
         self.parent_loops: List[LoopKind] = []
         self.current_loc = Loc.unknown()
-        self.comp_acc_id_sequence = itertools.count()
-        self.nested_functions = []
-        # This function's depth in the nesting hierarchy.
-        self._func_depth: int = func_depth
-        # Flat list of own local names, position = local index; grows as comp vars are
-        # registered. Excludes outer captures.
-        sorted_own = sorted(own_locals if own_locals is not None else local_names)
-        self._own_local_names: list[str] = list(sorted_own)
-        # Map from own local name → local index.
-        self.name_to_local_idx: dict[str, int] = {n: i for i, n in enumerate(sorted_own)}
-        # ResolvedNames for names captured from outer scopes.
-        self._outer_rns: dict[str, ResolvedName] = outer_rns or {}
-        # Outer-scope variables loaded by this function or its nested functions
-        self.captured_rns: set[ResolvedName] = set()
-        # Indices of comprehension induction variables (excluded from stored_indices_by_block).
-        self._comp_induction_indices: set[int] = set()
         self._hir_builder = HirBuilder(self._get_body_loc(function_ast))
         self._cur_block = self._hir_builder.start_label()
         self.stored_indices_by_block = defaultdict(set)
         self.has_yield = False
+        self.extra_locals_names = []
+        self._retval_slot: int | None = None
+        self._returning_slot: int | None = None
+        self.enclosing_local_names = enclosing_local_names
 
-    def new_comp_induction_index(self, name: str) -> int:
-        # Allocate a non-phi local index for a comprehension induction variable.
-        idx = len(self._own_local_names)
-        self._own_local_names.append(name)
-        self._comp_induction_indices.add(idx)
+    def declare_extra_local(self, name: str) -> int:
+        idx = len(self.lexical_scope.function_info.local_names) + len(self.extra_locals_names)
+        self.extra_locals_names.append(name)
         return idx
 
-    def declare_local(self, name: str) -> None:
-        # Allocate a local index and install it in name_to_local_idx.
-        idx = len(self._own_local_names)
-        self._own_local_names.append(name)
-        self.name_to_local_idx[name] = idx
+    def retval_slot(self) -> int:
+        if self._retval_slot is None:
+            self._retval_slot = self.declare_extra_local("$retval")
+        return self._retval_slot
+
+    def returning_slot(self) -> int:
+        if self._returning_slot is None:
+            self._returning_slot = self.declare_extra_local("$returning")
+        return self._returning_slot
 
     @contextmanager
     def change_loc(self, loc: ast.AST | Loc):
@@ -300,28 +274,42 @@ class _Context:
         assert not self.is_ending_with_jump()
         self._hir_builder.return_(*result, self.current_loc)
 
+    def store_local(self, index: int, value):
+        self._hir_builder.store_local(index, value, self.current_loc)
+        info = self.lexical_scope.function_info
+        # Don't count the comprehension slots
+        if not info.num_regular_local_slots <= index < len(info.local_names):
+            self.stored_indices_by_block[self._cur_block].add(index)
+
     def store(self, var_name: str, value):
-        index = self.name_to_local_idx.get(var_name)
-        if index is None:
+        resolved_name = self.lexical_scope.resolve_name(var_name)
+        if not isinstance(resolved_name, LocalSlot):
             raise self.syntax_error(
                 f"Cannot assign to '{var_name}':"
                 " assignment to a global or nonlocal variable is not supported")
-        self._hir_builder.store_local(index, value, self.current_loc)
-        if index not in self._comp_induction_indices:
-            self.stored_indices_by_block[self._cur_block].add(index)
+        self.store_local(resolved_name.index, value)
+
+    def load_local(self, index: int) -> HirValue:
+        return self._hir_builder.load_local(
+                self.lexical_scope.function_info.depth, index, self.current_loc)
+
+    def load_resolved(self, resolved_name: ResolvedName, var_name: str):
+        match resolved_name:
+            case LocalSlot(idx):
+                return self.load_local(idx)
+            case CapturedSlot(depth, idx):
+                return self._hir_builder.load_local(depth, idx, self.current_loc)
+            case None if var_name in self.frozen_globals:
+                return self._hir_builder.load_global(
+                        self.frozen_globals[var_name], self.current_loc)
+            case None:
+                return self._hir_builder.load_undefined_variable(var_name, self.current_loc)
+            case _:
+                assert False
 
     def load(self, var_name: str) -> HirValue:
-        if var_name in self.name_to_local_idx:
-            return self._hir_builder.load_local(
-                    self._func_depth, self.name_to_local_idx[var_name], self.current_loc)
-        elif var_name in self._outer_rns:
-            rn = self._outer_rns[var_name]
-            self.captured_rns.add(rn)
-            return self._hir_builder.load_local(rn.depth, rn.index, self.current_loc)
-        elif var_name in self.frozen_globals:
-            return self._hir_builder.load_global(self.frozen_globals[var_name], self.current_loc)
-        else:
-            return self._hir_builder.load_undefined_variable(var_name, self.current_loc)
+        resolved_name = self.lexical_scope.resolve_name(var_name)
+        return self.load_resolved(resolved_name, var_name)
 
     def get_loc(self, node: ast.AST) -> Loc:
         return Loc(node.lineno, node.col_offset, self.filename,
@@ -366,9 +354,11 @@ _KEYWORD_LIKE_FUNC_NAMES = ("static_eval", "static_assert", "static_iter", "stat
 
 # tuple(...)
 def _is_builtin_tuple(expr: ast.expr, ctx: _Context) -> bool:
-    return (isinstance(expr, ast.Name)
-            and expr.id not in ctx.local_names
-            and ctx.frozen_globals.get(expr.id) is tuple)
+    if not isinstance(expr, ast.Name):
+        return False
+    if ctx.lexical_scope.resolve_name(expr.id) is not None:
+        return False
+    return ctx.frozen_globals.get(expr.id) is tuple
 
 
 @_register(_expr_handlers, ast.Call)
@@ -410,7 +400,7 @@ def _call_expr(call: ast.Call, ctx: _Context) -> HirValue:
             if (len(call.args) == 1
                     and isinstance(genexp := call.args[0], ast.GeneratorExp)):
                 with ctx.change_loc(call):
-                    return _static_tuple_comprehension(genexp.elt, genexp.generators, ctx)
+                    return _static_tuple_comprehension(genexp, ctx)
 
         callee = _expr(call.func, ctx)
         args = tuple(_starred_expr(a, ctx) for a in call.args)
@@ -423,26 +413,23 @@ def _call_static_eval(expr: ast.expr, kind: hir.StaticEvalKind, ctx: _Context,
     # Wrap the `expr` as `lambda: expr`
     inner_lambda_ast = _wrap_in_lambda(expr, (), expr)
 
-    # Wrap with another lambda that takes all local names as arguments:
-    #     `lambda local1, local2, ...: lambda: expr`
-    local_names = sorted(ctx.local_names)
-    outer_lambda_ast = _wrap_in_lambda(inner_lambda_ast, local_names, expr)
-
-    # Compile and eval the AST to get an instance of the outer lambda function
-    outer_lambda = _eval_ast_expr(outer_lambda_ast, ctx)
-
-    # Call the outer lambda to create an instance of the inner lambda
-    inner_lambda = outer_lambda(*tuple(None for _ in local_names))
-
     # Make sure the function doesn't store any locals, e.g. using the walrus operator
-    stored_locals = ast_get_all_local_names(inner_lambda_ast).local_names
-    if len(stored_locals) > 0:
-        name = min(stored_locals)
+    inner_info = compute_lexical_scopes(inner_lambda_ast)[inner_lambda_ast].function_info
+    if inner_info.num_regular_local_slots > 0:
+        name = min(inner_info.local_names[:inner_info.num_regular_local_slots])
         raise TileSyntaxError(f"static_eval() expression attempted"
                               f" to modify a local variable '{name}'")
 
-    # Look at the inner lambda's freevars to determine which locals are being used
-    used_locals = sorted(inner_lambda.__code__.co_freevars)
+    # Prepare to pass locals as arguments to the function
+    used_external_names = sorted(inner_info.unresolved_free_names)
+    parameter_names = []
+    arguments = []
+    for name in used_external_names:
+        resolved_name = ctx.lexical_scope.resolve_name(name)
+        # Don't pass globals; they will be used via the globals dict
+        if resolved_name is not None:
+            parameter_names.append(name)
+            arguments.append(ctx.load_resolved(resolved_name, name))
 
     if isinstance(ctx.function_ast, ast.FunctionDef):
         # Compile a function of the form
@@ -454,18 +441,17 @@ def _call_static_eval(expr: ast.expr, kind: hir.StaticEvalKind, ctx: _Context,
         # Where p1, p2, ... are the names of used local variables.
         body_stmt = (_make_raise_stmt(expr, orig_raise)
                      if kind == hir.StaticEvalKind.STATIC_EXCEPTION else _make_return_stmt(expr))
-        final_callable = _make_function(used_locals, [body_stmt], ctx)
+        final_callable = _make_function(parameter_names, [body_stmt], ctx)
     else:
         assert isinstance(ctx.function_ast, ast.Lambda)
         assert kind != hir.StaticEvalKind.STATIC_EXCEPTION
         # Compile or a lambda of the form
         #    lambda p1, p2, ...: <expr>
         # Where p1, p2, ... are the names of used local variables.
-        final_lambda_ast = _wrap_in_lambda(expr, used_locals, ctx.function_ast)
+        final_lambda_ast = _wrap_in_lambda(expr, parameter_names, ctx.function_ast)
         final_callable = _eval_ast_expr(final_lambda_ast, ctx)
 
-    loaded_locals = tuple(ctx.load(local_name) for local_name in used_locals)
-    return ctx.static_eval(hir.StaticEvalExpression(final_callable, kind), loaded_locals)
+    return ctx.static_eval(hir.StaticEvalExpression(final_callable, kind), arguments)
 
 
 def _make_return_stmt(expr: ast.expr) -> ast.Return:
@@ -532,7 +518,7 @@ def _eval_ast_expr(expr: ast.expr, ctx: _Context):
 
 def _parse_keyword_like_func(expr: ast.expr, ctx: _Context) -> str | None:
     if isinstance(expr, ast.Name):
-        if expr.id in ctx.local_names:
+        if ctx.lexical_scope.resolve_name(expr.id) is not None:
             return None
         global_var = ctx.frozen_globals.get(expr.id)
         global_var = stub_aliases.get(global_var, global_var)
@@ -548,7 +534,7 @@ def _parse_keyword_like_func(expr: ast.expr, ctx: _Context) -> str | None:
 
 def _is_cuda_tile_or_lang_module(value: ast.expr, ctx: _Context) -> bool:
     if isinstance(value, ast.Name):
-        if value.id in ctx.local_names:
+        if ctx.lexical_scope.resolve_name(value.id) is not None:
             return False
         import cuda.tile
         global_val = ctx.frozen_globals.get(value.id)
@@ -824,12 +810,12 @@ def _expr_stmt(expr: ast.Expr, ctx: _Context):
 def _propagate_return(ctx: _Context, body_block: HirLabel):
     if ctx.mode != HirMode.HELPER_FUNCTION:
         return
-    if ctx.name_to_local_idx["$returning"] not in ctx.stored_indices_by_block[body_block]:
+    if ctx.returning_slot() not in ctx.stored_indices_by_block[body_block]:
         return
     # In order to propagate an early return, insert the following:
     #    if $returning:
     #        break
-    flag = ctx.load("$returning")
+    flag = ctx.load_local(ctx.returning_slot())
     with ctx.new_block() as then_block:
         ctx.break_()
     with ctx.new_block() as else_block:
@@ -911,153 +897,59 @@ def _combine_ifs(ifs: list[ast.expr]) -> ast.expr:
                       end_lineno=ifs[-1].end_lineno, end_col_offset=ifs[-1].end_col_offset)
 
 
-def _collect_target_names(target: ast.expr, ctx: _Context) -> set[str]:
-    if isinstance(target, ast.Name):
-        return {target.id}
-    elif isinstance(target, ast.Tuple):
-        names: set[str] = set()
-        for el in target.elts:
-            names |= _collect_target_names(el, ctx)
-        return names
-    else:
-        raise ctx.syntax_error(
-            "Tuple comprehension target must be a name or tuple unpacking", loc=target
-        )
-
-
-class _CompGenInfo(NamedTuple):
-    """Per-generator analysis of a tuple comprehension."""
-    # ct.static_iter(...) inner expression for each generator.
-    static_iters: list[ast.expr]
-    # Names visible when each generator's iterable is evaluated (Python genexp scoping).
-    local_names_per_iterable: list[set[str]]
-    # Induction-var names bound by each generator's target.
-    target_names_per_gen: list[set[str]]
-    # All induction-var names across the comprehension.
-    comprehension_locals: set[str]
-
-
-def _analyze_comprehension_generators(generators: list[ast.comprehension],
-                                      saved_local_names: set[str],
-                                      ctx: _Context) -> _CompGenInfo:
-    target_names_per_gen = [_collect_target_names(comp.target, ctx) for comp in generators]
-    comprehension_locals: set[str] = {n for names in target_names_per_gen for n in names}
-    static_iters: list[ast.expr] = []
-    local_names_per_iterable: list[set[str]] = []
-    introduced: set[str] = set()  # comprehension-locals introduced so far
-    for i, comp in enumerate(generators):
-        static_iter_expr = _get_static_iter_expr(comp.iter, ctx)
-        if static_iter_expr is None:
-            raise ctx.syntax_error("All iterables in a tuple comprehension must be wrapped"
-                                   " in ct.static_iter(),"
-                                   " e.g. tuple(... for x in ct.static_iter(...))",
-                                   loc=comp.iter)
-
-        # Check for undefined names in the iterable, applying Python's genexp scoping:
-        #
-        # - Gen 0 uses the outside scope: a comprehension-local is only
-        #   undefined here if it has no definition in saved_local_names or frozen_globals.
-        # - Gen i>0 uses the comprehension scope: a comprehension-local is only
-        #   accessible once its generator has run.
-        for node in ast.walk(static_iter_expr):
-            # We only check a name being read that is a comprehension-local.
-            if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)):
-                continue
-            name = node.id
-            if name not in comprehension_locals:
-                continue
-            if i == 0:
-                if name not in saved_local_names and name not in ctx.frozen_globals:
-                    raise ctx.syntax_error(f"Undefined variable {name} used", loc=node)
-            else:
-                if name not in introduced:
-                    raise ctx.syntax_error(f"Undefined variable {name} used", loc=node)
-
-        local_names_per_iterable.append(saved_local_names | introduced)
-        static_iters.append(static_iter_expr)
-        introduced.update(target_names_per_gen[i])
-
-    return _CompGenInfo(static_iters, local_names_per_iterable,
-                        target_names_per_gen, comprehension_locals)
-
-
-def _static_tuple_comprehension(elt: ast.expr, generators: list[ast.comprehension],
-                                ctx: _Context) -> HirValue:
-    if any(g.is_async for g in generators):
+def _static_tuple_comprehension(genexp: ast.GeneratorExp, ctx: _Context) -> HirValue:
+    if any(g.is_async for g in genexp.generators):
         raise ctx.syntax_error("async in tuple comprehension is not supported")
 
-    saved_local_names = ctx.local_names.copy()
-    info = _analyze_comprehension_generators(generators, saved_local_names, ctx)
-    comprehension_locals = info.comprehension_locals
-
-    # Outer locals shadowed by induction vars — need their original index restored after.
-    shadowed_locals: dict[str, int] = {
-        name: ctx.name_to_local_idx[name]
-        for name in comprehension_locals
-        if name in ctx.name_to_local_idx
-    }
-    induction_indices: dict[str, int] = {
-        name: ctx.new_comp_induction_index(name) for name in comprehension_locals
-    }
-    # Add induction vars to ctx.local_names so they shadow builtins and keyword-like names.
-    ctx.local_names.update(comprehension_locals)
-
-    acc_name = f"$acc_{next(ctx.comp_acc_id_sequence)}"
-    ctx.declare_local(acc_name)
+    new_scope = ctx.all_scopes[genexp]
+    acc_slot = ctx.declare_extra_local("$acc")
     empty_tuple = ctx.build_tuple(())
-    ctx.store(acc_name, empty_tuple)
+    ctx.store_local(acc_slot, empty_tuple)
 
-    def wrap_gen(comp, static_iter_expr, inner, local_names_for_iterable,
-                 induction_names: set[str]):
-        def emit():
-            saved = ctx.local_names
-            # Narrow ctx.local_names to what was in scope when this generator's iterable
-            # was validated.
-            ctx.local_names = local_names_for_iterable
+    old_scope = ctx.lexical_scope
+
+    def handle_comprehension(comp_idx: int):
+        if comp_idx == len(genexp.generators):
+            elt_val = _expr(genexp.elt, ctx)
+            singleton = ctx.build_tuple((elt_val,))
+            old_acc = ctx.load_local(acc_slot)
+            new_acc = ctx.call(operator.add, (old_acc, singleton))
+            ctx.store_local(acc_slot, new_acc)
+        else:
+            comp = genexp.generators[comp_idx]
+            static_iter_expr = _get_static_iter_expr(comp.iter, ctx)
+            if static_iter_expr is None:
+                raise ctx.syntax_error("All iterables in a tuple comprehension must be wrapped"
+                                       " in ct.static_iter(),"
+                                       " e.g. tuple(... for x in static_iter(...))",
+                                       loc=comp.iter)
+
             with ctx.change_loc(static_iter_expr):
                 iterable = _call_static_eval(static_iter_expr,
                                              hir.StaticEvalKind.STATIC_ITER_ITERABLE, ctx)
-            ctx.local_names = saved
-            # Reveal this generator's induction vars after evaluating the iterable.
-            for n in induction_names:
-                ctx.name_to_local_idx[n] = induction_indices[n]
+
+            # Change the scope after we evaluate the first iterable
+            if comp_idx == 0:
+                ctx.lexical_scope = new_scope
+
             with ctx.new_block() as body_block:
                 _do_assign(body_block.block_parameter(ctx.get_loc(comp.target)), comp.target, ctx)
                 if comp.ifs:
                     cond = _bool_expr(_combine_ifs(comp.ifs), ctx)
                     with ctx.new_block() as then_block:
-                        inner()
+                        handle_comprehension(comp_idx + 1)
                         ctx.end_branch()
                     ctx.tuple_comp_if(cond, then_block)
                 else:
-                    inner()
+                    handle_comprehension(comp_idx + 1)
             ctx.static_foreach(body_block, iterable)
-        return emit
-
-    def emit_elt():
-        elt_val = _expr(elt, ctx)
-        singleton = ctx.build_tuple((elt_val,))
-        old_acc = ctx.load(acc_name)
-        new_acc = ctx.call(operator.add, (old_acc, singleton))
-        ctx.store(acc_name, new_acc)
 
     try:
-        # Build inside-out: wrap emit_elt with generators from innermost to outermost,
-        # so that calling emit() runs the outermost loop with inner loops nested inside.
-        emit = emit_elt
-        for i, (comp, static_iter_expr) in reversed(
-                list(enumerate(zip(generators, info.static_iters)))):
-            emit = wrap_gen(comp, static_iter_expr, emit,
-                            info.local_names_per_iterable[i],
-                            info.target_names_per_gen[i])
-        emit()
-        result = ctx.load(acc_name)
+        handle_comprehension(0)
     finally:
-        for name in comprehension_locals:
-            ctx.name_to_local_idx.pop(name, None)
-        ctx.name_to_local_idx.update(shadowed_locals)
-        ctx.local_names = saved_local_names
-    return result
+        ctx.lexical_scope = old_scope
+
+    return ctx.load_local(acc_slot)
 
 
 def _bool_expr(expr: ast.AST, ctx: _Context) -> HirValue:
@@ -1228,8 +1120,8 @@ def _return_stmt(stmt: ast.Return, ctx: _Context) -> None:
     elif ctx.mode == HirMode.GENERATOR_CONTEXT_MANAGER:
         raise ctx.syntax_error("Returning from a generator-based context manager is not supported")
     else:
-        ctx.store("$retval", return_val)
-        ctx.store("$returning", HirValue(True, ctx.current_loc))
+        ctx.store_local(ctx.retval_slot(), return_val)
+        ctx.store_local(ctx.returning_slot(), HirValue(True, ctx.current_loc))
         ctx.break_()
 
 
@@ -1257,33 +1149,15 @@ def _make_closure(node: ast.FunctionDef | ast.Lambda, ctx: _Context) -> HirValue
     default_values = tuple(_expr(x, ctx) for x in default_exprs)
     name = None if isinstance(node, ast.Lambda) else node.name
     desc = FunctionDesc(name, ctx.filename, node.lineno, node.col_offset + 1)
-    new_locals, new_globals, _ = ast_get_all_local_names(node)
 
-    local_names = (ctx.local_names - new_globals) | new_locals
-
-    outer_rns: dict[str, ResolvedName] = {}
-    for n, encoded in ctx.name_to_local_idx.items():
-        # Compiler-internal locals ($returning/$retval/$acc) are never captured by name —
-        # a nested function gets its own, so don't leak them into its capture map.
-        if n.startswith("$"):
-            continue
-        outer_rns[n] = ResolvedName(ctx._func_depth, encoded)
-    for n, rn in ctx._outer_rns.items():
-        if n not in outer_rns:
-            outer_rns[n] = rn
-
+    new_enclosing_local_names = (
+            ctx.enclosing_local_names + (tuple(ctx.lexical_scope.function_info.local_names),)
+    )
     new_ctx = _Context(ctx.filename, ctx.first_line, desc, node, ctx.frozen_globals,
-                       local_names, mode=HirMode.HELPER_FUNCTION,
-                       func_depth=ctx._func_depth + 1,
-                       outer_rns=outer_rns,
-                       own_locals=new_locals)
+                       ctx.all_scopes, HirMode.HELPER_FUNCTION,
+                       new_enclosing_local_names)
 
     func_hir = _get_function_hir_inner(signature, new_ctx)
-    # Variables that the nested function captures from outside of the current function
-    # are also captured by the current function
-    ctx.captured_rns.update(rn for rn in new_ctx.captured_rns if rn.depth < ctx._func_depth)
-
-    ctx.nested_functions.append(func_hir)
     return ctx.make_closure(func_hir, default_values)
 
 
@@ -1390,17 +1264,14 @@ def _ast2hir(func_def: ast.FunctionDef | ast.Lambda, ctx: _Context):
         elif isinstance(func_def, ast.FunctionDef):
             # To enable early returns in a helper function, wrap the body in a loop.
             # Thus, we can use "break" to implement the return statement.
-            for special in ("$returning", "$retval"):
-                if special not in ctx.name_to_local_idx:
-                    ctx.declare_local(special)
             with ctx.new_block() as body_block:
-                ctx.store("$returning", HirValue(False, ctx.current_loc))
+                ctx.store_local(ctx.returning_slot(), HirValue(False, ctx.current_loc))
                 if not _stmt_list(func_def.body, ctx):
-                    ctx.store("$retval", HirValue(None, ctx.current_loc))
+                    ctx.store_local(ctx.retval_slot(), HirValue(None, ctx.current_loc))
                     ctx.break_()
 
             ctx.loop(body_block)
-            ctx.function_result(ctx.load("$retval"))
+            ctx.function_result(ctx.load_local(ctx.retval_slot()))
         else:
             assert isinstance(func_def, ast.Lambda)
             ctx.function_result(_expr(func_def.body, ctx))
