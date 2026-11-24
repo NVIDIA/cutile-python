@@ -14,7 +14,7 @@ ConstInt = ct.Constant[int]
 # This kernel contains the core, low-level cuTile logic for the FFT computation.
 # It implements a multi-dimensional FFT using tensor factorization, which breaks
 # down a large 1D FFT into a series of smaller FFTs and permutations.
-@ct.kernel
+@ct.kernel(num_worker_warps=8)
 def fft_kernel(x_packed_in, y_packed_out,
                W0, W1, W2, T0, T1,  # W and T matrices are pre-computed as single tensors
                N: ConstInt, F0: ConstInt, F1: ConstInt, F2: ConstInt,

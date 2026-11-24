@@ -11,7 +11,7 @@ import math
 ConstInt = ct.Constant[int]
 
 
-@ct.kernel
+@ct.kernel(num_worker_warps=8)
 def fft_kernel(x_packed_in, y_packed_out,
                W0, W1, W2, T0, T1,  # W and T matrices are pre-computed as single tensors
                N: ConstInt, F0: ConstInt, F1: ConstInt, F2: ConstInt,
