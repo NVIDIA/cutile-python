@@ -28,26 +28,7 @@ class SimpleType(enum.Enum):
     F8E8M0FNU = b"\x12"  # since 13.2
     F4E2M1FN = b"\x13"  # since 13.3
     I4 = b"\x16"  # since 13.3
-    FNV8E5M3FNU = b"\x82\x01"  # since 13.4
-
-
-# The bit size of TF32 is that of its encoding (19 bits), not its 32-bit container.
-_float_bit_sizes = {
-    SimpleType.F16: 16,
-    SimpleType.BF16: 16,
-    SimpleType.F32: 32,
-    SimpleType.TF32: 19,
-    SimpleType.F64: 64,
-    SimpleType.F8E4M3FN: 8,
-    SimpleType.F8E5M2: 8,
-    SimpleType.F8E8M0FNU: 8,
-    SimpleType.F4E2M1FN: 4,
-    SimpleType.FNV8E5M3FNU: 8,
-}
-
-
-def float_bit_size(ty: SimpleType) -> int:
-    return _float_bit_sizes[ty]
+    F8E5M3FNU = b"\x82\x01"  # since 13.4
 
 
 class _CompositeType(enum.Enum):
@@ -113,10 +94,10 @@ class TypeTable(_TypeTableBase):
                     "but targeting " + self.version.as_string())
         return self[bytes(buf)]
 
-    def tile(self, elementType: TypeId, concreteShapeCache: Sequence[int]) -> TypeId:
+    def tile(self, elementType: TypeId, shape: Sequence[int]) -> TypeId:
         buf = bytearray(_CompositeType.Tile._value_)
         encode_varint(elementType.type_id, buf)
-        encode_int_list(concreteShapeCache, 8, buf)
+        encode_int_list(shape, 8, buf)
         return self[bytes(buf)]
 
     def tensor_view(self,
@@ -145,7 +126,7 @@ class TypeTable(_TypeTableBase):
 
     def partition_view(self,
                        tile_shape: Sequence[int],
-                       tensor_view: TypeId,
+                       partitionable_view: TypeId,
                        dim_map: Sequence[int],
                        padding_value: PaddingValue) -> TypeId:
         buf = bytearray(_CompositeType.PartitionView._value_)
@@ -156,7 +137,7 @@ class TypeTable(_TypeTableBase):
         if use_unified_bitfield:
             encode_varint(optional_flags, buf)
         encode_int_list(tile_shape, 4, buf)
-        encode_varint(tensor_view.type_id, buf)
+        encode_varint(partitionable_view.type_id, buf)
         encode_int_list(dim_map, 4, buf)
         if use_unified_bitfield:
             buf.extend(padding_value._value_)

@@ -15,6 +15,11 @@ from .type import encode_typeid, encode_sized_typeid_seq, TypeId
 from .version import BytecodeVersion
 
 
+class AccumOverflow(enum.Enum):
+    WRAP = b"\x00"
+    SATURATE = b"\x01"
+
+
 class AtomicRMWMode(enum.Enum):
     AND = b"\x00"
     OR = b"\x01"
@@ -51,6 +56,7 @@ class GpuArchitecture(enum.Enum):
     SM_90 = b"\x5a"
     SM_100 = b"\x64"
     SM_103 = b"\x67"
+    SM_107 = b"\x6b"
     SM_110 = b"\x6e"
     SM_120 = b"\x78"
     SM_121 = b"\x79"
@@ -646,6 +652,36 @@ def encode_EntryOp(
     if optimization_hints is not None:
         code_builder.encode_opattr_optimization_hints(optimization_hints)
     return code_builder.new_op_with_nested_blocks(0, 1)
+
+
+def encode_ErfOp(  # since 13.6
+    code_builder: CodeBuilder,
+    result_type: TypeId,  # since 13.6
+    source: Value,  # since 13.6
+) -> Value:
+    _buf = code_builder.buf
+    # Opcode
+    encode_varint(126, _buf)
+    # Result types
+    encode_typeid(result_type, _buf)
+    # Operands
+    encode_operand(source, _buf)
+    return code_builder.new_op()
+
+
+def encode_ErfcOp(  # since 13.6
+    code_builder: CodeBuilder,
+    result_type: TypeId,  # since 13.6
+    source: Value,  # since 13.6
+) -> Value:
+    _buf = code_builder.buf
+    # Opcode
+    encode_varint(127, _buf)
+    # Result types
+    encode_typeid(result_type, _buf)
+    # Operands
+    encode_operand(source, _buf)
+    return code_builder.new_op()
 
 
 def encode_Exp2Op(
@@ -1246,7 +1282,7 @@ def encode_MakeGatherScatterViewOp(  # since 13.3
 def encode_MakePartitionViewOp(
     code_builder: CodeBuilder,
     result_type: TypeId,
-    tensor_view: Value,
+    partitionable_view: Value,
 ) -> Value:
     _buf = code_builder.buf
     # Opcode
@@ -1254,7 +1290,7 @@ def encode_MakePartitionViewOp(
     # Result types
     encode_typeid(result_type, _buf)
     # Operands
-    encode_operand(tensor_view, _buf)
+    encode_operand(partitionable_view, _buf)
     return code_builder.new_op()
 
 
@@ -1459,6 +1495,7 @@ def encode_MmaIOp(
     acc: Value,
     signedness_lhs: Signedness,
     signedness_rhs: Signedness,
+    overflow: AccumOverflow,  # since 13.6
 ) -> Value:
     _buf = code_builder.buf
     # Opcode
@@ -1468,6 +1505,10 @@ def encode_MmaIOp(
     # Attributes
     code_builder.encode_opattr_enum(Signedness, signedness_lhs)
     code_builder.encode_opattr_enum(Signedness, signedness_rhs)
+    if code_builder.version >= BytecodeVersion.V_13_6:
+        code_builder.encode_opattr_enum(AccumOverflow, overflow)
+    else:
+        assert overflow == AccumOverflow.SATURATE
     # Operands
     encode_operand(lhs, _buf)
     encode_operand(rhs, _buf)
@@ -2309,6 +2350,7 @@ def encode_PreviewCallOp(  # preview
 
 
 __all__ = [
+    'AccumOverflow',
     'AtomicRMWMode',
     'ComparisonOrdering',
     'ComparisonPredicate',
@@ -2348,6 +2390,8 @@ __all__ = [
     'encode_DivFOp',
     'encode_DivIOp',
     'encode_EntryOp',
+    'encode_ErfOp',
+    'encode_ErfcOp',
     'encode_Exp2Op',
     'encode_ExpOp',
     'encode_ExtIOp',

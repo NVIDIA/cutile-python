@@ -2097,7 +2097,8 @@ class TileMma(Operation, opcode="tile_mma"):
             signedness_lhs = datatype.get_signedness(x_type.dtype)
             signedness_rhs = datatype.get_signedness(y_type.dtype)
             return bc.encode_MmaIOp(ctx.builder, res_typeid, x_value, y_value,
-                                    acc_value, signedness_lhs, signedness_rhs)
+                                    acc_value, signedness_lhs, signedness_rhs,
+                                    bc.AccumOverflow.SATURATE)
         else:
             return bc.encode_MmaFOp(ctx.builder, res_typeid, x_value, y_value,
                                     acc_value, fast_acc=self.use_fast_acc)

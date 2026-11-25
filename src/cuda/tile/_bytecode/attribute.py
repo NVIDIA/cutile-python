@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from typing import Optional, Sequence, Mapping
 
 from .basic import encode_varint, StringTable, encode_signed_varint
-from .type import TypeId, encode_typeid, I32_TYPE_ID, SimpleType, TypeTable, float_bit_size
+from .type import TypeId, encode_typeid, I32_TYPE_ID, SimpleType, TypeTable
+from .float import float_bit_size
 
 
 class AttributeTag(enum.Enum):

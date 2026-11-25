@@ -2,8 +2,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 import enum
+import json
 from dataclasses import dataclass
 
+from cuda.tile._version import __version__
 from .basic import Table, StringTable, encode_varint
 from .version import BytecodeVersion
 
@@ -14,6 +16,15 @@ class DebugAttrId:
 
 
 MISSING_DEBUG_ATTR_ID = DebugAttrId(0)
+
+# DWARF 6 DW_LNAME_Python, defined in llvm/BinaryFormat/Dwarf.def.
+_DW_LNAME_PYTHON = 0x17
+
+# Flat JSON5 object containing frontend metadata.
+# Internal-only languages defined in llvm/include/llvm/IR/NV_NVSourceLanguage.h
+_PRODUCER = json.dumps(
+    {"cuda_tile.frontend.name": "python-cutile", "cuda_tile.frontend.version": __version__},
+    separators=(",", ":"))
 
 
 class DebugTag(enum.Enum):
@@ -46,6 +57,11 @@ class DebugAttrTable(Table[bytes, DebugAttrId]):
     def compile_unit(self, file: DebugAttrId) -> DebugAttrId:
         buf = bytearray(DebugTag.DICompileUnit._value_)
         encode_varint(file.debug_attr_id, buf)
+        if self._version >= BytecodeVersion.V_13_6:
+            encode_varint(self._string_table[_PRODUCER.encode()].string_id, buf)
+            encode_varint(_DW_LNAME_PYTHON, buf)  # sourceLanguageName: Python
+            encode_varint(0, buf)  # sourceLanguageVersion: unset
+            encode_varint(0, buf)  # sourceLanguageDialect: unset
         return self[bytes(buf)]
 
     def lexical_block(self,

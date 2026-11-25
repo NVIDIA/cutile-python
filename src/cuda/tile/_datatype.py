@@ -124,7 +124,7 @@ _dtype_to_simple_bytecode_type = {
     float8_e5m2: bc.SimpleType.F8E5M2,
     float8_e8m0fnu: bc.SimpleType.F8E8M0FNU,
     float4_e2m1fn: bc.SimpleType.F4E2M1FN,
-    float8_e5m3fnu: bc.SimpleType.FNV8E5M3FNU,
+    float8_e5m3fnu: bc.SimpleType.F8E5M3FNU,
 }
 
 

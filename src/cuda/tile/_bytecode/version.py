@@ -12,6 +12,9 @@ class BytecodeVersion(enum.IntEnum):
     V_13_4 = 130400
     V_13_5 = 130500
 
+    # dev only
+    V_13_6 = 130600
+
     def major(self) -> int:
         return self._value_ // 10000
 
