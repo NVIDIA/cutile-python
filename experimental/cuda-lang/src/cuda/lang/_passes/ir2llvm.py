@@ -145,9 +145,12 @@ class LLVMLoweringContext:
                      for i in range(len(struct_value.type.fields)))
 
 
-def generate_nvvm_bitcode_for_kernel(body: ir.Region,
-                                     symbol: str,
-                                     target_info: TargetInfo) -> bytes:
+def generate_nvvm_bitcode(
+    body: ir.Region,
+    symbol: str,
+    target_info: TargetInfo,
+    calling_convention: llvm.CallingConvention = llvm.CallingConvention.PTX_Kernel,
+) -> bytes:
     assert isinstance(target_info, TargetInfo)
     builder = BitcodeBuilder(target_triple="nvptx64-nvidia-cuda", data_layout=DATALAYOUT_PTX)
     ctx = LLVMLoweringContext(builder=builder,
@@ -157,7 +160,7 @@ def generate_nvvm_bitcode_for_kernel(body: ir.Region,
     builder.append_nvvm_version_metadata(2, 0)
     _lower_function(body=body,
                     name=symbol,
-                    calling_convention=llvm.CallingConvention.PTX_Kernel,
+                    calling_convention=calling_convention,
                     ctx=ctx)
     return builder.build()
 

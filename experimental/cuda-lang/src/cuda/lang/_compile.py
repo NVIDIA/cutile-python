@@ -7,7 +7,7 @@ from copy import deepcopy
 from functools import total_ordering
 import sys
 import tempfile
-from typing import Sequence
+from typing import Literal, Sequence
 from dataclasses import dataclass
 import os.path
 from types import FunctionType
@@ -50,13 +50,18 @@ from ._execution import kernel
 from cuda.lang._ir.ops import cuda_lang_impl_registry
 from ._ir._host_program import HostProgram, get_host_programs_by_var
 from ._passes import ir2llvm
+from . import _llvm_bitcode as llvm
 from ._timing import CompilationTimer, CompilationTimings
 import contextlib
 
 
+Scope = Literal["kernel", "function"]
+OutputFormat = Literal["cubin", "nvvm_bitcode"]
+
+
 @dataclass(frozen=True)
 class MLIR2CubinResult:
-    cubin: bytes
+    cubin: bytes | None
     stderr: bytes
     ptx: str | None
     nvvm: str | None
@@ -215,6 +220,7 @@ class CompilationResult:
     nvvm: str | None = None
     ptx: str | None = None
     cubin: bytes | None = None
+    nvvm_bitcode: bytes | None = None
 
 
 def get_function_ir(
@@ -277,6 +283,8 @@ def compile_simt(
     compute_capability: ComputeCapability | None = None,
     compiler_options: CompilerOptions = CompilerOptions(),
     ctx: ir.IRContext | None = None,
+    scope: Scope = "kernel",
+    output_format: OutputFormat = "cubin",
     keep_hir: bool = False,
     keep_final_ir: bool = False,
     keep_mlir: bool = False,
@@ -291,6 +299,18 @@ def compile_simt(
     log_timings: bool = False,
     direct_nvvm: bool = False,
 ) -> CompilationResult:
+    if scope not in Scope.__args__:
+        raise ValueError(f"Invalid scope {scope!r}, expected one of {Scope.__args__}")
+    if output_format not in OutputFormat.__args__:
+        raise ValueError(
+            f"Invalid output_format {output_format!r}, expected one of {OutputFormat.__args__}"
+        )
+    return_cubin = output_format == "cubin"
+    return_nvvm_bitcode = output_format == "nvvm_bitcode"
+    if return_nvvm_bitcode and not direct_nvvm:
+        raise ValueError("output_format='nvvm_bitcode' requires direct_nvvm=True")
+    if scope == "function" and not return_nvvm_bitcode:
+        raise ValueError("scope='function' requires output_format='nvvm_bitcode'")
     log_flags = deepcopy(get_log_flags())
     log_flags.log_hir |= log_hir
     log_flags.log_ir |= log_ir
@@ -327,7 +347,7 @@ def compile_simt(
         signature = signature.with_mangled_symbol(function.pyfunc.__name__)
 
     with timer.phase("ir.target_resolution"):
-        if gpu_name is None or arch is None:
+        if (gpu_name is None and return_cubin) or arch is None:
             cc = compute_capability or get_compute_capability()
             suffix = "a" if cc >= (9, 0) else ""
             gpu_name = gpu_name or cc.gpu_name + suffix
@@ -371,13 +391,21 @@ def compile_simt(
     need_ptx = log_flags.log_ptx or keep_ptx
 
     if direct_nvvm:
-        bitcode = ir2llvm.generate_nvvm_bitcode_for_kernel(
-                flattened_ir, signature.symbol, target_info)
+        calling_convention = (
+            llvm.CallingConvention.PTX_Kernel
+            if scope == "kernel"
+            else llvm.CallingConvention.C
+        )
+        bitcode = ir2llvm.generate_nvvm_bitcode(
+                flattened_ir, signature.symbol, target_info, calling_convention)
 
-        ptx = compile_nvvm(bitcode, arch)
-
-        ptx_compiler: PtxCompiler = PtxCompiler.get()
-        cubin = ptx_compiler.compile(ptx, gpu_name)
+        if need_ptx and not return_cubin:
+            raise ValueError("PTX is only produced when output_format='cubin'")
+        ptx, cubin = None, None
+        if return_cubin:
+            ptx = compile_nvvm([("main", bitcode)], arch)
+            ptx_compiler: PtxCompiler = PtxCompiler.get()
+            cubin = ptx_compiler.compile(ptx, gpu_name)
 
         if need_nvvm:
             # FIXME: actually find the llvm-dis instead of assuming it is in the PATH
@@ -388,8 +416,13 @@ def compile_simt(
 
         mlir_text = None
 
-        compiled = MLIR2CubinResult(cubin=cubin, stderr=b"", ptx=ptx.decode(), nvvm=nvvm_ir_text,
-                                    timings_ns=None)
+        compiled = MLIR2CubinResult(
+            cubin=cubin,
+            stderr=b"",
+            ptx=ptx.decode() if ptx is not None else None,
+            nvvm=nvvm_ir_text,
+            timings_ns=None,
+        )
     else:
         with timer.phase("ir2mlir"):
             mlir_module = ir2mlir(
@@ -452,6 +485,7 @@ def compile_simt(
         ptx=compiled.ptx if keep_ptx else None,
         stderr=compiled.stderr,
         cubin=compiled.cubin,
+        nvvm_bitcode=bitcode if return_nvvm_bitcode else None,
     )
 
 

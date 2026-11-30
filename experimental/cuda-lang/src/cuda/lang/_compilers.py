@@ -9,7 +9,7 @@ from functools import cache
 import importlib.metadata
 from importlib.metadata import PackageNotFoundError
 from tempfile import TemporaryDirectory
-from typing import Iterable
+from typing import Iterable, Literal, Sequence
 
 from cuda.tile._compile import _get_cuda_home, is_windows, \
     _find_file, _get_default_cuda_toolkit_paths
@@ -51,12 +51,24 @@ class PtxCompiler:
                 return f.read()
 
 
-def compile_nvvm(bitcode: bytes, arch: str) -> bytes:
+NvvmOutput = Literal["ptx", "ltoir"]
+
+
+def compile_nvvm(
+    modules: Sequence[tuple[str | None, bytes]],
+    arch: str,
+    output: NvvmOutput = "ptx",
+) -> bytes:
+    if output not in NvvmOutput.__args__:
+        raise ValueError(f"Invalid output {output!r}, expected one of {NvvmOutput.__args__}")
     nvvm, libdevice = get_nvvm_and_libdevice()
-    options = ["-arch=" + arch]
+    options = [f"-arch={arch}"]
+    if output == "ltoir":
+        options.append("-gen-lto")
     try:
         program = nvvm.create_program()
-        program.add_module(bitcode, "main")
+        for name, bitcode in modules:
+            program.add_module(bitcode, name if name is not None else "<unnamed>")
         program.add_module(libdevice, "libdevice")
         return program.compile(options)
     except RuntimeError as e:

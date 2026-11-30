@@ -14,7 +14,7 @@ from cuda.tile._execution import (is_function_allowed_in, stub)
 from cuda.lang._ir import hir, ir
 from cuda.lang._logging import LoggingConfig
 from cuda.lang._timing import CompilationTimings
-from cuda.lang.compilation import KernelSignature
+from cuda.lang.compilation import KernelSignature, ScalarConstraint
 
 
 def _disable_environment_logs(monkeypatch):
@@ -285,3 +285,42 @@ def test_compile_simt_keeps_nvvm(monkeypatch):
 
     assert isinstance(result.nvvm, str)
     assert 'target triple = "nvptx64-nvidia-cuda"' in result.nvvm
+
+
+def device_function(x):
+    y = x + 1  # noqa: F841
+
+
+_device_function_sig = KernelSignature((ScalarConstraint(dtype=cl.int32),))
+
+
+def test_compile_device_function_to_bitcode_only():
+    result = cl.compile_simt(
+        device_function,
+        [_device_function_sig],
+        direct_nvvm=True,
+        scope="function",
+        output_format="nvvm_bitcode",
+        keep_nvvm=True,
+    )
+
+    assert result.cubin is None
+    assert result.ptx is None
+    assert result.nvvm_bitcode is not None
+    # Should use default calling convention for device function
+    assert "define void" in result.nvvm
+    assert "ptx_kernel" not in result.nvvm
+
+
+@pytest.mark.parametrize("kwargs, message", [
+    (dict(output_format="nvvm_bitcode"), "requires direct_nvvm"),
+    (dict(direct_nvvm=True, scope="function", output_format="nvvm_bitcode", keep_ptx=True),
+     "PTX is only produced"),
+    (dict(output_format="cubn"), "Invalid output_format"),
+    (dict(direct_nvvm=True, scope="functoin"), "Invalid scope"),
+    (dict(arch="compute_80", gpu_name="sm_80", direct_nvvm=True, scope="function",
+          output_format="cubin"), "requires output_format='nvvm_bitcode'"),
+])
+def test_compile_simt_to_bitcode_rejects_invalid_options(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        cl.compile_simt(device_function, [_device_function_sig], **kwargs)

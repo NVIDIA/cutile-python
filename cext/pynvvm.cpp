@@ -220,6 +220,7 @@ static PyObject* NVVMProgram_compile(PyObject* self, PyObject* options) {
     Py_ssize_t num_options = PySequence_Length(options);
     Vec<const char*> unpacked_options;
     unpacked_options.reserve(num_options);
+    bool output_ltoir = false;
 
     for (Py_ssize_t i = 0; i < num_options; ++i) {
         PyPtr py_opt = steal(PySequence_GetItem(options, i));
@@ -232,6 +233,9 @@ static PyObject* NVVMProgram_compile(PyObject* self, PyObject* options) {
 
         const char* option = PyUnicode_AsUTF8(py_opt.get());
         if (!option) return nullptr;
+
+        if (PyUnicode_CompareWithASCIIString(py_opt.get(), "-gen-lto") == 0)
+            output_ltoir = true;
 
         unpacked_options.push_back(option);
     }
@@ -285,13 +289,17 @@ static PyObject* NVVMProgram_compile(PyObject* self, PyObject* options) {
         return nullptr;
     }
 
-    if (data[result_size - 1] != '\0') {
-        raise(PyExc_RuntimeError, "nvvmGetCompiledResult() did not return a NUL-terminated string");
-        return nullptr;
-    }
+    if (!output_ltoir) {
+        // NUL-terminated string: strip the trailing NUL byte.
+        if (data[result_size - 1] != '\0') {
+            raise(PyExc_RuntimeError,
+                  "nvvmGetCompiledResult() did not return a NUL-terminated string");
+            return nullptr;
+        }
 
-    if (PyByteArray_Resize(ret.get(), result_size - 1) < 0)
-        return nullptr;
+        if (PyByteArray_Resize(ret.get(), result_size - 1) < 0)
+            return nullptr;
+    }
 
     return ret.release();
 }
