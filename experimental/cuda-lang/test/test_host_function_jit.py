@@ -167,7 +167,7 @@ def test_host_jit_stream_kinds(stream_kind):
 def test_host_jit_passes_pointer_to_kernel():
     @cl.kernel
     def kernel(pointer):
-        cl.static_assert(pointer.memory_space == cl.MemorySpace.GLOBAL)
+        cl.static_assert(pointer.memory_space == cl.MemorySpace.GENERIC)
         pointer.store(42)
 
     @cl.host_entry

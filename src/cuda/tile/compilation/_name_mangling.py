@@ -15,6 +15,7 @@ from ._signature import ArrayConstraint, ParameterConstraint, ListConstraint, Tu
 from cuda.tile._datatype import DType, bool_, uint8, uint16, uint32, uint64, int64, int32, int16, \
     int8, float16, float32, float64, bfloat16, float8_e4m3fn, float8_e5m2, float8_e8m0fnu, \
     tfloat32
+from cuda.tile._memory_model import MemorySpace
 from .._cext import (
     CallingConvention, classify_constant, ConstantKind, cconv_v3_enabled, float4_e2m1fn_x2,
 )
@@ -207,7 +208,8 @@ def _mangle_constraint(p: ParameterConstraint, alias_group_map: dict[str, int],
     elif isinstance(p, TensorMapConstraint):
         return "M"
     elif isinstance(p, PointerConstraint):
-        return "P" + _mangle_dtype(p.pointee_dtype)
+        space = "" if p.memory_space is MemorySpace.GENERIC else str(p.memory_space.value)
+        return "P" + space + _mangle_dtype(p.pointee_dtype)
     elif isinstance(p, StreamConstraint):
         return "R"
     elif isinstance(p, ConstantConstraint):
@@ -258,8 +260,16 @@ def _demangle_constraint(cursor: _Cursor,
     elif c == "M" and cconv_v3_enabled():
         return TensorMapConstraint()
     elif c == "P" and cconv_v3_enabled():
+        space = cursor.read("[0-9]+")
+        if space is None:
+            memory_space = MemorySpace.GENERIC
+        else:
+            try:
+                memory_space = MemorySpace(int(space))
+            except ValueError:
+                raise orig_cursor.make_error(f"Invalid memory space code {space}")
         dtype = _demangle_dtype(cursor)
-        return PointerConstraint(dtype)
+        return PointerConstraint(dtype, memory_space)
     elif c == "R" and cconv_v3_enabled():
         return StreamConstraint()
     elif c == "B":

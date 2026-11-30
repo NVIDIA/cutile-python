@@ -10,6 +10,7 @@ import pytest
 
 import cuda.tile as ct
 from cuda.tile._cext import cconv_v3_enabled
+from cuda.tile._memory_model import MemorySpace
 from cuda.tile.compilation import (
     mangle_kernel_name, demangle_kernel_name, KernelSignature, ScalarConstraint, ArrayConstraint,
     ListConstraint, TupleConstraint, CallingConvention
@@ -401,8 +402,13 @@ class MyEnum(Enum):
 
     # Pointer pointee dtypes.
     pytest.param(
-        [PointerConstraint(int32), PointerConstraint(float32), PointerConstraint(uint8)],
-        "_Pi32_Pf32_Pu8",
+        [PointerConstraint(int32),
+         PointerConstraint(float32),
+         PointerConstraint(uint8),
+         PointerConstraint(float32, MemorySpace.GLOBAL),
+         PointerConstraint(float32, MemorySpace.GENERIC),
+         PointerConstraint(int32, MemorySpace.SHARED)],
+        "_Pi32_Pf32_Pu8_P1f32_Pf32_P3i32",
         id="pointer_fields",
     ),
 

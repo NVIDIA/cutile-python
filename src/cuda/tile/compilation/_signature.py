@@ -12,6 +12,7 @@ from cuda.tile._execution import kernel
 from cuda.tile._cext import CallingConvention, get_parameter_constraints_from_pyargs, \
     classify_constant, cconv_v3_enabled, ConstantKind
 from cuda.tile._datatype import DType, int32, int64, uint32, is_pointer_dtype, is_numeric
+from cuda.tile._memory_model import MemorySpace
 
 
 @dataclass(frozen=True, init=False)
@@ -47,10 +48,12 @@ class PointerConstraint:
 
     Args:
         dtype: Data type pointed to by the pointer.
+        memory_space: Address space of the pointer. Defaults to the generic address space.
     """
     pointee_dtype: DType
+    memory_space: MemorySpace
 
-    def __init__(self, dtype: DType):
+    def __init__(self, dtype: DType, memory_space: MemorySpace = MemorySpace.GENERIC):
         if not cconv_v3_enabled():
             raise NotImplementedError("PointerConstraint is a development-only feature")
 
@@ -58,7 +61,11 @@ class PointerConstraint:
             raise TypeError(f"Expected a DType for the `dtype` parameter, got '{dtype}'")
         if is_pointer_dtype(dtype) or not is_numeric(dtype):
             raise TypeError("PointerConstraint dtype must be a numeric pointee dtype")
+        if not isinstance(memory_space, MemorySpace):
+            raise TypeError(
+                f"Expected a MemorySpace for the `memory_space` parameter, got '{memory_space}'")
         object.__setattr__(self, "pointee_dtype", dtype)
+        object.__setattr__(self, "memory_space", memory_space)
 
 
 @dataclass(frozen=True, init=False)

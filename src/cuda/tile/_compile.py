@@ -31,7 +31,6 @@ from cuda.tile._bytecode.version import BytecodeVersion
 from cuda.tile._cext import get_compute_capability, TileContext, default_tile_context
 from cuda.tile._compiler_options import CompilerOptions
 from cuda.tile._datatype import DType, pointer_dtype
-from cuda.tile._memory_model import MemorySpace
 from cuda.tile._exception import (
     TileCompilerError,
     TileCompilerExecutionError,
@@ -256,7 +255,7 @@ def _create_parameter(
         ty = var.ctx.typing_hooks.get_tensor_like_type(dtype, ())
     elif isinstance(constraint, PointerConstraint):
         ty = var.ctx.typing_hooks.get_tensor_like_type(
-            pointer_dtype(constraint.pointee_dtype, MemorySpace.GLOBAL), ()
+            pointer_dtype(constraint.pointee_dtype, constraint.memory_space), ()
         )
     elif isinstance(constraint, StreamConstraint):
         if var.ctx.execution_space != "host":
