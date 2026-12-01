@@ -1248,13 +1248,13 @@
       "nvfp4_matmul": [
         {
           "config": {
-            "num_ctas": 2,
+            "num_ctas": 1,
             "tk": 128,
-            "tm": 256,
-            "tn": 256
+            "tm": 128,
+            "tn": 128
           },
-          "error_margin_us": 0.670663832846717,
-          "mean_us": 122.96960055828094,
+          "error_margin_us": 0.9695468422044937,
+          "mean_us": 127.6671975851059,
           "num_samples": 5,
           "params": {}
         }
