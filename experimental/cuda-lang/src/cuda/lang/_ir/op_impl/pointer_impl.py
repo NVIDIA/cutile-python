@@ -44,6 +44,7 @@ from cuda.lang._ir.type_checking_helpers import (
     require_signed_int_scalar_or_tuple,
     require_scalar_or_opaque_type,
     require_scalar_type, ensure_pointer,
+    require_integral_scalar_type,
 )
 from cuda.tile._datatype import (
     PointerInfo,
@@ -425,13 +426,15 @@ def array_slice(self: Var, axis: Var, start: Var, stop: Var) -> Var:
     array_ty = require_array_type(self)
     array_val = self.get_aggregate()
     axis = normalize_axis(require_constant_int(axis), array_ty.ndim)
-    start = implicit_cast(start, array_ty.index_dtype, "Invalid slice start")
-    stop = implicit_cast(stop, array_ty.index_dtype, "Invalid slice stop")
+    require_integral_scalar_type(start)
+    require_integral_scalar_type(stop)
     _require_nonnegative_constant(start, "Slice start must be non-negative")
     _require_nonnegative_constant(stop, "Slice stop must be non-negative")
     if start.is_constant() and stop.is_constant() and stop.get_constant() < start.get_constant():
         raise TypeCheckingError("Slice stop must be greater than or equal to start")
 
+    start = astype(start, array_ty.index_dtype)
+    stop = astype(stop, array_ty.index_dtype)
     stride = array_val.strides[axis]
     offset = binary_arithmetic_tensorlike(
         "mul", astype(start, datatype.uint64), astype(stride, datatype.uint64)

@@ -2,6 +2,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+from typing import Annotated
+
 import cuda.lang as cl
 import torch
 import pytest
@@ -214,3 +216,17 @@ def test_array_slice_method_static_reject(start, stop, message):
     a = torch.arange(16, dtype=torch.int32).cuda()
     with pytest.raises(TypeCheckingError, match=message):
         cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (a,))
+
+
+def test_array_slice_int32_index():
+    @cl.kernel
+    def kernel(a: Annotated[cl.Array, cl.ArrayAnnotation(index_dtype=cl.int32)], b, bounds):
+        view = a.slice(axis=0, start=bounds[0], stop=bounds[1])
+        for i in range(3):
+            b[i] = view[i]
+
+    a = torch.arange(16, dtype=torch.int32).cuda(0)
+    b = torch.zeros(3, dtype=torch.int32).cuda(0)
+    bounds = torch.tensor([2, 5]).cuda(0)
+    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (a, b, bounds))
+    assert b.cpu().tolist() == [2, 3, 4]
