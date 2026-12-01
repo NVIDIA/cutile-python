@@ -7,6 +7,7 @@ from cuda.tile import MemoryScope, RoundingMode
 from cuda.tile._memory_model import MemorySpace
 from cuda.tile._cext import (
     SwizzleMode,
+    SwizzleAtomicity,
     TensorMapInterleave,
     TensorMapFloatOOBFill,
     TensorMapL2Promotion,
@@ -503,6 +504,7 @@ __all__ = (
     "RoundingMode",
     "SaturationMode",
     "SwizzleMode",
+    "SwizzleAtomicity",
     "TensorMapInterleave",
     "TensorMapFloatOOBFill",
     "TensorMapL2Promotion",

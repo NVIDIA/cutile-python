@@ -175,6 +175,7 @@ from .op_impl.pointer_impl import (
     pointer_impl_registry,
 )
 from .op_impl.prefetch_impl import prefetch_impl_registry
+from .op_impl.tensor_map_impl import tensor_map_impl_registry
 from .op_impl.copy_async_impl import copy_async_impl_registry
 from .op_impl.barrier_impl import barrier_impl_registry
 from .op_impl.mbarrier_impl import mbarrier_impl_registry
@@ -199,6 +200,7 @@ cuda_lang_impl_registry.update(fence_impl_registry())
 cuda_lang_impl_registry.update(vector_impl_registry())
 cuda_lang_impl_registry.update(pointer_impl_registry())
 cuda_lang_impl_registry.update(prefetch_impl_registry())
+cuda_lang_impl_registry.update(tensor_map_impl_registry())
 cuda_lang_impl_registry.update(copy_async_impl_registry())
 cuda_lang_impl_registry.update(barrier_impl_registry())
 cuda_lang_impl_registry.update(mbarrier_impl_registry())

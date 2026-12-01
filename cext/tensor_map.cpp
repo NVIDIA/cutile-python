@@ -10,6 +10,7 @@
 static PyObject* g_tensor_map_data_type;
 static PyObject* g_tensor_map_interleave;
 static PyObject* g_swizzle_mode;
+static PyObject* g_swizzle_atomicity;
 static PyObject* g_tensor_map_l2_promotion;
 static PyObject* g_tensor_map_float_oob_fill;
 static PyObject* g_tma_load_mode;
@@ -452,6 +453,12 @@ static Status add_python_enum(
       CU_TENSOR_MAP_SWIZZLE_128B_ATOM_32B_FLIP_8B) \
     X(SWIZZLE_128B_ATOM_64B, CU_TENSOR_MAP_SWIZZLE_128B_ATOM_64B)
 
+#define TENSOR_MAP_SWIZZLE_ATOMICITY_ENUMS(X) \
+    X(SWIZZLE_ATOMICITY_16B, 0) \
+    X(SWIZZLE_ATOMICITY_32B, 1) \
+    X(SWIZZLE_ATOMICITY_32B_FLIP_8B, 2) \
+    X(SWIZZLE_ATOMICITY_64B, 3)
+
 #define TENSOR_MAP_INTERLEAVE_ENUMS(X) \
     X(NONE, CU_TENSOR_MAP_INTERLEAVE_NONE) \
     X(INTERLEAVE_16B, CU_TENSOR_MAP_INTERLEAVE_16B) \
@@ -491,6 +498,9 @@ static Status add_tensor_map_enums(PyObject* module) {
     static const PythonEnumEntry swizzle_entries[] = {
         TENSOR_MAP_SWIZZLE_ENUMS(PYTHON_ENUM_ENTRY)
     };
+    static const PythonEnumEntry swizzle_atomicity_entries[] = {
+        TENSOR_MAP_SWIZZLE_ATOMICITY_ENUMS(PYTHON_ENUM_ENTRY)
+    };
     static const PythonEnumEntry l2_promotion_entries[] = {
         TENSOR_MAP_L2_PROMOTION_ENUMS(PYTHON_ENUM_ENTRY)
     };
@@ -523,6 +533,10 @@ static Status add_tensor_map_enums(PyObject* module) {
                 &g_swizzle_mode))
         return ErrorRaised;
     if (!add_python_enum(
+                module, enum_type.get(), "SwizzleAtomicity", swizzle_atomicity_entries,
+                &g_swizzle_atomicity))
+        return ErrorRaised;
+    if (!add_python_enum(
                 module, enum_type.get(), "TensorMapL2Promotion", l2_promotion_entries,
                 &g_tensor_map_l2_promotion))
         return ErrorRaised;
@@ -547,6 +561,7 @@ static Status add_tensor_map_enums(PyObject* module) {
 #undef TENSOR_MAP_FLOAT_OOB_FILL_ENUMS
 #undef TENSOR_MAP_L2_PROMOTION_ENUMS
 #undef TENSOR_MAP_SWIZZLE_ENUMS
+#undef TENSOR_MAP_SWIZZLE_ATOMICITY_ENUMS
 #undef TENSOR_MAP_INTERLEAVE_ENUMS
 #undef TENSOR_MAP_DATA_TYPE_ENUMS
 

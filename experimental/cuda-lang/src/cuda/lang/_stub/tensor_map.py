@@ -5,13 +5,14 @@ from cuda.tile import _cext
 from cuda.lang._enums import (
     AxisOrder,
     SwizzleMode,
+    SwizzleAtomicity,
     TensorMapInterleave,
     TensorMapFloatOOBFill,
     TensorMapL2Promotion,
 )
-from cuda.lang._execution import stub
-
+from cuda.lang._execution import stub, simt_stub
 from cuda.lang._datatype import tensor_map_descriptor
+from .types import Pointer
 
 TensorMapDataType = _cext.TensorMapDataType
 
@@ -56,6 +57,106 @@ class TensorMap:
     @property
     def _cuda_lang_tensor_map_bytes(self):
         return self._data
+
+
+@simt_stub
+def tensor_map_replace(
+            descriptor: Pointer,
+            *,
+            address: Pointer | None = None,
+            interleave: TensorMapInterleave | None = None,
+            fill_mode: TensorMapFloatOOBFill | None = None,
+            element_type: TensorMapDataType | None = None,
+            swizzle_atomicity: SwizzleAtomicity | None = None,
+            swizzle_mode: SwizzleMode | None = None,
+            rank: int | None = None,
+            global_dim: tuple[int, int] | tuple[tuple[int, int], ...] | None = None,
+            global_stride: tuple[int, int] | tuple[tuple[int, int], ...] | None = None,
+            box_dim: tuple[int, int] | tuple[tuple[int, int], ...] | None = None,
+            element_stride: tuple[int, int] | tuple[tuple[int, int], ...] | None = None,
+) -> None:
+    """Replace fields of a tiled tensor-map descriptor in place.
+
+    This function updates the storage addressed by ``descriptor`` and returns
+    ``None``. Keyword arguments set to ``None`` leave their fields unchanged.
+    Enum arguments must be compile-time constants and are mapped to the
+    selector encodings in the `PTX tensormap.replace reference
+    <https://docs.nvidia.com/cuda/parallel-thread-execution/#data-movement-and-conversion-instructions-tensormap-replace>`_.
+
+    Replacements are applied in parameter declaration order, regardless of
+    keyword order at the call site. Within a tuple of pairs, replacements
+    are applied in tuple order.
+
+    ``global_dim``, ``global_stride``, ``box_dim``, and ``element_stride`` each
+    accept a single pair or a tuple of pairs. Axis and stride
+    indices must be compile-time integers in descriptor order, but replacement
+    values may be runtime integers.
+
+    :Target: Requires SM90a or a supported newer target. Some fields and values
+        have additional target requirements, see the PTX reference.
+    :Memory: ``descriptor`` must point to writable tiled-descriptor storage in
+        :attr:`MemorySpace.GLOBAL` or block-local :attr:`MemorySpace.SHARED`.
+        A descriptor passed as a kernel argument is read-only, copy its value
+        into writable storage before updating it.
+    :Participation: :ref:`Single-thread issue <api-participation>` per update.
+    :Ordering: Updates are weak memory operations. Synchronize threads that
+        modify or read the descriptor, and establish the required tensormap
+        proxy ordering before TMA consumes it. Copy modified shared-memory
+        descriptors to global memory before using them in a TMA copy. See
+        the `CUDA guide to using modified tensor maps
+        <https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/async-copies.html#usage-of-a-modified-tensor-map>`_.
+
+    Args:
+        descriptor: Pointer to writable descriptor storage.
+        address: New global-memory base pointer for the described tensor,
+            encoded as a 64-bit address. The pointer must satisfy the
+            descriptor's alignment requirements.
+        interleave (const TensorMapInterleave): Global-memory interleave
+            layout. Interleaved maps require rank at least three. A 32-byte
+            interleave requires 32-byte aligned global addresses and byte
+            strides, and 32-byte swizzling.
+        fill_mode (const TensorMapFloatOOBFill): Out of bounds fill mode,
+            compatible with the descriptor's element type. See
+            :class:`TensorMapFloatOOBFill` for fill-mode behavior.
+        element_type (const TensorMapDataType): Element type of the described
+            tensor.
+        swizzle_atomicity (const SwizzleAtomicity): Atomicity within the
+            shared-memory swizzle pattern. Must be compatible with
+            ``swizzle_mode``. Unavailable on SM90a, see the PTX reference for
+            supported targets.
+        swizzle_mode (const SwizzleMode): Shared-memory swizzle mode. Accepts
+            ``SWIZZLE_NONE``, ``SWIZZLE_32B``, ``SWIZZLE_64B``, or
+            ``SWIZZLE_128B``. Select atomicity separately with
+            ``swizzle_atomicity``. Other descriptor fields must remain
+            compatible with the selected mode.
+        rank: Desired tensor rank, from 1 to 5, passed as a 32-bit integer
+            operand. This function converts it to PTX's zero-based rank
+            encoding. Dimension and stride fields must be valid for the
+            resulting rank.
+        global_dim: An ``(axis, extent)`` pair or a tuple of such pairs.
+            Each extent is measured in elements and passed as a 32-bit
+            integer operand.
+        global_stride: An ``(axis, stride)`` pair or a tuple of such pairs.
+            Axis ``i`` selects the byte stride for descriptor axis
+            ``i``, descriptor axis 0 is contiguous and therefore cannot be selected.
+            Each stride is passed as a 64-bit integer operand and must satisfy
+            the CUDA tensor-map stride requirements.
+        box_dim: An ``(axis, extent)`` pair or a tuple of such pairs. Each
+            extent describes the traversal box along that descriptor axis
+            and is passed as a 32-bit integer operand.
+        element_stride: An ``(axis, step)`` pair or a tuple of such pairs.
+            Each step is a sampling interval in elements, from 1 to 8,
+            passed as a 32-bit integer operand. With
+            ``interleave=TensorMapInterleave.NONE``, the step for axis zero
+            is ignored. For axes where the step applies, TMA loads
+            ``ceil(box_dim[axis] / step)`` elements along that axis. This
+            differs from the byte pitch set by ``global_stride``.
+
+    The caller must ensure that the updated fields describe a valid layout.
+    See the `CUDA Driver API tensor-map documentation
+    <https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__TENSOR__MEMORY.html>`_
+    for layout and alignment requirements.
+    """
 
 
 def _normalize_order(

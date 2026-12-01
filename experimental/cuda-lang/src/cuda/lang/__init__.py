@@ -201,12 +201,14 @@ from cuda.lang._stub import nvvm as _nvvm  # noqa: F401
 
 from cuda.lang._stub.tensor_map import (
     SwizzleMode,
+    SwizzleAtomicity,
     TensorMapInterleave,
     TensorMapFloatOOBFill,
     TensorMapL2Promotion,
     TensorMap,
     TensorMapDataType,
     tensor_map_tiled,
+    tensor_map_replace,
 )
 
 from cuda.lang._stub.tcgen05 import (
@@ -414,6 +416,7 @@ __all__ = (
     "fence_proxy_bidirectional",
     "compile_simt",
     "SwizzleMode",
+    "SwizzleAtomicity",
     "TensorMapInterleave",
     "TensorMapFloatOOBFill",
     "TensorMapL2Promotion",
@@ -421,6 +424,7 @@ __all__ = (
     "TensorMapDataType",
     "tensor_map_descriptor",
     "tensor_map_tiled",
+    "tensor_map_replace",
     "CTAGroup",
     "Tcgen05MMAKind",
     "Tcgen05MMACollectorOp",

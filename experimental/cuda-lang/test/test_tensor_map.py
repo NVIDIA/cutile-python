@@ -491,3 +491,187 @@ def test_compiled_tensor_map_rejects_rank_mismatch():
     source = torch.empty((32, 8), dtype=torch.float32, device="cuda").T
     with pytest.raises(TypeCheckingError, match="tile shape must match the array rank"):
         launcher(torch.cuda.current_stream(), source)
+
+
+@require_hopper_or_newer()
+def test_tensor_map_replace_global_address():
+    @cl.kernel
+    def kernel(descriptor, new_add, output):
+        shared = cl.shared_array(1, cl.tensor_map_descriptor, alignment=128).pointer()
+        tid = cl.thread_index(0)
+        if tid == 0:
+            shared[0] = descriptor.load()
+            cl.tensor_map_replace(shared, address=new_add.pointer())
+        cl.barrier_sync_block_aligned()
+        shared_bytes = cl.bitcast(shared, cl.pointer_dtype(cl.uint8, cl.MemorySpace.SHARED))
+        output[tid] = shared_bytes[tid]
+
+    source = torch.arange(32, dtype=torch.float32, device="cuda:0")
+    new_add = torch.arange(32, dtype=torch.float32, device="cuda:0")
+    descriptor = cl.tensor_map_tiled(source, (32,))
+    ref = cl.tensor_map_tiled(new_add, (32,))
+    assert bytes(descriptor) != bytes(ref)
+
+    output = torch.empty(128, dtype=torch.uint8, device="cuda:0")
+    cl.launch(torch.cuda.current_stream(), (1,), (128,), kernel, (descriptor, new_add, output))
+    assert bytes(output.cpu().tolist()) == bytes(ref)
+
+
+@require_hopper_or_newer()
+def test_tensor_map_replace_element_type():
+    @cl.kernel
+    def kernel(descriptor, output):
+        shared = cl.shared_array(1, cl.tensor_map_descriptor, alignment=128).pointer()
+        tid = cl.thread_index(0)
+        if tid == 0:
+            shared[0] = descriptor.load()
+            cl.tensor_map_replace(shared, element_type=cl.TensorMapDataType.INT32)
+        cl.barrier_sync_block_aligned()
+        shared_bytes = cl.bitcast(shared, cl.pointer_dtype(cl.uint8, cl.MemorySpace.SHARED))
+        output[tid] = shared_bytes[tid]
+
+    source = torch.arange(32, dtype=torch.float32, device="cuda:0")
+    descriptor = cl.tensor_map_tiled(source, (32,))
+    ref = cl.tensor_map_tiled(source.view(torch.int32), (32,))
+    assert bytes(descriptor) != bytes(ref)
+
+    output = torch.empty(128, dtype=torch.uint8, device="cuda:0")
+    cl.launch(torch.cuda.current_stream(), (1,), (128,), kernel, (descriptor, output))
+    assert bytes(output.cpu().tolist()) == bytes(ref)
+
+
+@require_hopper_or_newer()
+def test_tensor_map_replace_fill_mode():
+    @cl.kernel
+    def kernel(descriptor, output):
+        shared = cl.shared_array(1, cl.tensor_map_descriptor, alignment=128).pointer()
+        tid = cl.thread_index(0)
+        if tid == 0:
+            shared[0] = descriptor.load()
+            cl.tensor_map_replace(shared, fill_mode=cl.TensorMapFloatOOBFill.NAN_REQUEST_ZERO_FMA)
+        cl.barrier_sync_block_aligned()
+        shared_bytes = cl.bitcast(shared, cl.pointer_dtype(cl.uint8, cl.MemorySpace.SHARED))
+        output[tid] = shared_bytes[tid]
+    source = torch.arange(32, dtype=torch.float32, device="cuda:0")
+    descriptor = cl.tensor_map_tiled(source, (32,), oob_fill=cl.TensorMapFloatOOBFill.NONE)
+    ref = cl.tensor_map_tiled(source, (32,), oob_fill=cl.TensorMapFloatOOBFill.NAN_REQUEST_ZERO_FMA)
+    assert bytes(descriptor) != bytes(ref)
+
+    output = torch.empty(128, dtype=torch.uint8, device="cuda:0")
+    cl.launch(torch.cuda.current_stream(), (1,), (128,), kernel, (descriptor, output))
+    assert bytes(output.cpu().tolist()) == bytes(ref)
+
+
+@require_blackwell_or_newer()
+def test_tensor_map_replace_flatten_3D():
+    @cl.kernel
+    def kernel(descriptor, descriptor_copy, output):
+        tile = cl.shared_array(32 * 32, cl.float32, alignment=128).pointer()
+        barrier = cl.shared_array(32, cl.mbarrier, alignment=8)
+        descriptor_copy = cl.bitcast(
+            descriptor_copy.pointer(),
+            cl.pointer_dtype(cl.tensor_map_descriptor)
+        )
+        tid = cl.thread_index(0)
+        if tid == 0:
+            descriptor_copy[0] = descriptor.load()
+            cl.tensor_map_replace(
+                cl.address_space_cast(descriptor_copy, cl.MemorySpace.GLOBAL),
+                rank=1,
+                global_dim=(0, 512),
+                box_dim=(0, 16),
+                swizzle_mode=cl.SwizzleMode.SWIZZLE_NONE,
+                swizzle_atomicity=cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B,
+                interleave=cl.TensorMapInterleave.NONE
+            )
+            cl.fence(
+                cl.MemoryOrder.RELEASE, cl.MemoryScope.DEVICE,
+                from_proxy=cl.FenceProxy.GENERIC, to_proxy=cl.FenceProxy.TENSORMAP,
+            )
+        cl.barrier_sync_block_aligned()
+        cl.fence(
+            cl.MemoryOrder.ACQUIRE, cl.MemoryScope.DEVICE,
+            from_proxy=cl.FenceProxy.GENERIC, to_proxy=cl.FenceProxy.TENSORMAP,
+            restriction=cl.FenceRestriction.address_range(descriptor_copy, 128),
+        )
+        cl.mbarrier_initialize(barrier.pointer(tid), 1)
+        cl.mbarrier_arrive_expect_transaction(barrier.pointer(tid), 16 * 4)
+        cl.copy_async_bulk_tensor_global_to_shared(
+            descriptor_copy, (tid * 16,), tile + tid * 32, barrier.pointer(tid)
+        )
+        cl.mbarrier_wait_parity(barrier.pointer(tid), 0)
+        for i in range(16):
+            output[tid * 16 + i] = tile[tid * 32 + i]
+
+    source = torch.arange(512, dtype=torch.float32, device="cuda:0").reshape(8, 4, 16)
+    descriptor = cl.tensor_map_tiled(
+        source,
+        (4, 2, 2),
+        interleave=cl.TensorMapInterleave.INTERLEAVE_16B,
+        order=cl.AxisOrder.REVERSE,
+        swizzle=cl.SwizzleMode.SWIZZLE_128B_ATOM_32B_FLIP_8B
+    )
+    descriptor_copy = torch.empty(128, dtype=torch.uint8, device="cuda:0")
+    output = torch.empty(512, dtype=torch.float32, device="cuda:0")
+    cl.launch(
+        torch.cuda.current_stream(), (1,), (32,), kernel, (descriptor, descriptor_copy, output)
+    )
+    torch.cuda.synchronize()
+    torch.testing.assert_close(output, source.reshape(-1), rtol=0, atol=0)
+
+
+@require_hopper_or_newer()
+def test_tensor_map_replace_flat_to_3D():
+    @cl.kernel
+    def kernel(descriptor, descriptor_copy, output):
+        tile = cl.shared_array(64 * 32, cl.float32, alignment=128).pointer()
+        barrier = cl.shared_array(16, cl.mbarrier, alignment=8)
+        descriptor_copy = cl.bitcast(
+            descriptor_copy.pointer(),
+            cl.pointer_dtype(cl.tensor_map_descriptor)
+        )
+        tid = cl.thread_index(0)
+        if tid == 0:
+            descriptor_copy[0] = descriptor.load()
+            cl.tensor_map_replace(
+                cl.address_space_cast(descriptor_copy, cl.MemorySpace.GLOBAL),
+                rank=3,
+                global_dim=((0, 8), (1, 4), (2, 2)),
+                global_stride=((1, 32), (2, 128)),
+                box_dim=((0, 4), (1, 1), (2, 1)),
+                element_stride=((0, 1), (1, 1), (2, 1)),
+            )
+
+            cl.fence(
+                cl.MemoryOrder.RELEASE, cl.MemoryScope.DEVICE,
+                from_proxy=cl.FenceProxy.GENERIC, to_proxy=cl.FenceProxy.TENSORMAP,
+            )
+        cl.barrier_sync_block_aligned()
+        cl.fence(
+            cl.MemoryOrder.ACQUIRE, cl.MemoryScope.DEVICE,
+            from_proxy=cl.FenceProxy.GENERIC, to_proxy=cl.FenceProxy.TENSORMAP,
+            restriction=cl.FenceRestriction.address_range(descriptor_copy, 128),
+        )
+        cl.mbarrier_initialize(barrier.pointer(tid), 1)
+        cl.mbarrier_arrive_expect_transaction(barrier.pointer(tid), 4 * 4)
+
+        cl.copy_async_bulk_tensor_global_to_shared(
+            descriptor_copy,
+            ((tid % 2) * 4, (tid // 2) % 4, tid // 8),
+            tile + tid * 32,
+            barrier.pointer(tid),
+        )
+        cl.mbarrier_wait_parity(barrier.pointer(tid), 0)
+
+        for i in range(4):
+            output.pointer()[tid * 4 + i] = tile[tid * 32 + i]
+
+    source = torch.arange(64, dtype=torch.float32, device="cuda:0")
+    descriptor = cl.tensor_map_tiled(source, (4,), order=cl.AxisOrder.REVERSE)
+    descriptor_copy = torch.empty(128, dtype=torch.uint8, device="cuda:0")
+    output = torch.empty((8, 4, 2), dtype=torch.float32, device="cuda:0")
+    cl.launch(
+        torch.cuda.current_stream(), (1,), (16,), kernel, (descriptor, descriptor_copy, output)
+    )
+    torch.cuda.synchronize()
+    torch.testing.assert_close(output.reshape(-1), source, rtol=0, atol=0)

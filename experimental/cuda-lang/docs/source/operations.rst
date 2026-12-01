@@ -289,6 +289,7 @@ TensorMap
    :nosignatures:
 
     tensor_map_tiled
+    tensor_map_replace
     TensorMap
 
 .. autosummary::
