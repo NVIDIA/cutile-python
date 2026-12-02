@@ -161,7 +161,7 @@ def _materialize_p_fma_window(p_fma, p_window_elems):
 def _exp_p_window(p_fma, p_window_elems):
     cl.static_assert(p_fma.element_count == p_window_elems)
     probabilities = tuple(
-        cl.exp2(p_fma[item], flush_to_zero=True)
+        cl.exp2_fast(p_fma[item], flush_to_zero=True)
         for item in cl.static_iter(range(p_window_elems))
     )
     return cl.Vector(*probabilities, dtype=cl.float32)
@@ -1782,7 +1782,7 @@ def _fmha_prefill_kernel(
                     safe_max = row_max
                     if safe_max == cl.float32(-float("inf")):
                         safe_max = cl.float32(0.0)
-                    alpha = cl.exp2(
+                    alpha = cl.exp2_fast(
                         (old_max - safe_max) * scale_softmax_log2, flush_to_zero=True
                     )
 

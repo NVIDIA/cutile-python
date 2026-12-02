@@ -153,9 +153,18 @@ def vector_len_impl(x: Var[VectorTy]):
 
 
 def vector_elementwise_apply(
-    callable: Callable[[Var[ScalarTy], ...], Var[ScalarTy] | tuple[Var[ScalarTy], ...]],
-    *vectors
+    callable: Callable[..., Var | tuple[Var, ...]],
+    *vectors,
+    supported_widths: tuple[int, ...] = (1,),
 ):
+    """Apply an elementwise callable in supported widths, using scalars for width 1.
+
+    Widths must be positive, in descending order, and include 1 for scalar tails.
+    A packed call must return vectors with the same lane count as its operands.
+    """
+    assert supported_widths and supported_widths == tuple(
+        sorted(set(supported_widths), reverse=True))
+    assert supported_widths[-1] == 1
     vector_shapes = [v.get_type().tensor_shape() for v in vectors]
     if len(vectors) == 0:
         raise InternalError("Expected at least one vector")
@@ -166,15 +175,29 @@ def vector_elementwise_apply(
     if shape == ():
         return callable(*vectors)
 
-    def apply_one(i: int):
-        index = strictly_typed_const(i, ScalarTy(datatype.int32))
-        operands = [vector_getitem_raw(x, index) for x in vectors]
-        element = callable(*operands)
-        return element
-
     [length] = shape
     assert length > 0
-    result_elements = tuple(apply_one(i) for i in range(length))
+    result_elements = []
+    start = 0
+    while start < length:
+        width = next(w for w in supported_widths if w <= length - start)
+        if width == 1:
+            index = strictly_typed_const(start, ScalarTy(datatype.int32))
+            operands = [vector_getitem_raw(x, index) for x in vectors]
+        else:
+            indices = tuple(range(start, start + width))
+            operands = [vector_select_elements(x, indices) for x in vectors]
+        result = callable(*operands)
+        if width == 1:
+            result_elements.append(result)
+        else:
+            results = result if isinstance(result, tuple) else (result,)
+            assert all(r.get_type().tensor_shape() == (width,) for r in results)
+            lanes = tuple(tuple(vector_getitem_raw(r, loosely_typed_const(i)) for r in results)
+                          for i in range(width))
+            result_elements.extend(lanes if isinstance(result, tuple) else (r[0] for r in lanes))
+        start += width
+    result_elements = tuple(result_elements)
     multiple_result_vecs = isinstance(result_elements[0], tuple)
     if multiple_result_vecs:
         # Transpose ( (vec0_elt0, vec1_elt0, ...), (vec0_elt1, vec1_elt1, ...), ...)

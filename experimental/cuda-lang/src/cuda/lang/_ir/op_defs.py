@@ -120,8 +120,24 @@ def _metadata_to_llvm(meta: Any, metadata_table: llvm.MetadataTable) -> llvm.Met
 class MathUnaryOperation(Operation, opcode="math_unary"):
     fn: str = attribute()
     x: Var = operand()
-    approx: bool = attribute(default=False)
+    fast: bool = attribute(default=False)
     flush_to_zero: bool = attribute(default=False)
+
+    @override
+    def rewrite_for_all_backends(self):
+        from cuda.lang._ir.math_lowering import MathUnaryFtzLowering, MathUnaryHalfEmulator
+        from cuda.lang._passes.ir2llvm import libdevice_math
+
+        if self.fn not in ("exp", "exp2", "log", "log2"):
+            return NotImplemented
+        dtype = self.x.get_type().tensor_dtype()
+        if dtype in (datatype.float16, datatype.bfloat16):
+            return MathUnaryHalfEmulator(self.fn, self.x, self.fast, self.flush_to_zero).rewrite()
+        if self.flush_to_zero:
+            return MathUnaryFtzLowering(self.fn, self.x, self.fast).rewrite()
+        # exp2f already provides the PTX approximation; there is no fast_exp2f.
+        return libdevice_math(self.fn, dtype, self.x,
+                              fast=self.fast and self.fn != "exp2")
 
     @override
     def rewrite_before_llvm_gen(self):
@@ -150,12 +166,12 @@ class MathUnaryOperation(Operation, opcode="math_unary"):
                 return call_intrinsic(llvm.abs, x, loosely_typed_const(False))
             case "abs" if is_float(input_dtype):
                 return libdevice_math("fabs", input_dtype, x)
-            case "sqrt" | "rsqrt" | "exp2" | "tanh" | "cosh" | "sinh":
+            case "sqrt" | "rsqrt" | "tanh" | "cosh" | "sinh":
                 return libdevice_math(self.fn, input_dtype, x)
-            case "exp" | "log" | "log2" | "sin" | "cos" | "tan":
-                return libdevice_math(self.fn, input_dtype, x, fast=self.approx)
+            case "sin" | "cos" | "tan":
+                return libdevice_math(self.fn, input_dtype, x, fast=self.fast)
             case "sincos":
-                return libdevice_sincos(x, input_dtype, fast=self.approx)
+                return libdevice_sincos(x, input_dtype, fast=self.fast)
 
         return NotImplemented
 

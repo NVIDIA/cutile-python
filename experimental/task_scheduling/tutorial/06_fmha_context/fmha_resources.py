@@ -607,8 +607,8 @@ class SmemVResource(ts.MemoryResource):
                     inputs.softmax_scale_log2,
                     negative_max_scaled,
                 )
-                probability0 = cl.exp2(probability_input[0], flush_to_zero=True)
-                probability1 = cl.exp2(probability_input[1], flush_to_zero=True)
+                probability0 = cl.exp2_fast(probability_input[0], flush_to_zero=True)
+                probability1 = cl.exp2_fast(probability_input[1], flush_to_zero=True)
                 tile_sum += probability0 + probability1
                 probability_pair = cl.Vector(probability0, probability1)
                 probability_dtype = (
@@ -625,12 +625,12 @@ class SmemVResource(ts.MemoryResource):
                 if cl.ensure_constant(check_mask):
                     old_scale = cl.float32(1.0)
                     if new_max > cl.float32(-float("inf")):
-                        old_scale = cl.exp2(
+                        old_scale = cl.exp2_fast(
                             (previous_max - new_max) * inputs.softmax_scale_log2,
                             flush_to_zero=True,
                         )
                 else:
-                    old_scale = cl.exp2(
+                    old_scale = cl.exp2_fast(
                         (previous_max - new_max) * inputs.softmax_scale_log2,
                         flush_to_zero=True,
                     )

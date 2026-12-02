@@ -190,9 +190,13 @@ Math
     ceil
     floor
     exp
+    exp_fast
     exp2
+    exp2_fast
     log
+    log_fast
     log2
+    log2_fast
     sqrt
     rsqrt
     sin

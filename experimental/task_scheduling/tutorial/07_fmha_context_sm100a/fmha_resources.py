@@ -491,7 +491,7 @@ def bottom_right_window_max_tiles(q_tile_m, kv_tile_n, window_size_left):
 
 
 def _exp2_score_chunk(scores, scale, minus_row_max_scale):
-    return cl.exp2(cl.fma(scores, scale, minus_row_max_scale), flush_to_zero=True)
+    return cl.exp2_fast(cl.fma(scores, scale, minus_row_max_scale), flush_to_zero=True)
 
 
 def _reduce_row_max(chunks, row_max, fmha_config):
@@ -1389,7 +1389,7 @@ class TmemSPResource(ts.MemoryResource):
         p_chunk,
         scale_softmax_log2,
     ):
-        alpha = cl.exp2(
+        alpha = cl.exp2_fast(
             (old_row_max - row_max) * scale_softmax_log2,
             flush_to_zero=True,
         )
@@ -1472,7 +1472,7 @@ class TmemStatsResource(ts.MemoryResource):
             row_sum = values[0]
             old_row_max = new_row_max
         else:
-            scale = cl.exp2(
+            scale = cl.exp2_fast(
                 scale_softmax_log2 * (old_row_max - new_row_max),
                 flush_to_zero=True,
             )

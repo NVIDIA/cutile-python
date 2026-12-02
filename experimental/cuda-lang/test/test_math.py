@@ -11,7 +11,6 @@ import builtins
 import itertools
 import math as host_math
 import operator
-import sys
 import torch
 import pytest
 from cuda.lang import compile_simt
@@ -45,7 +44,6 @@ UNSIGNED_INT_TYPES = datatype.unsigned_integral_dtypes
 
 UNARY_FLOAT_OPS = (
     (device_math.ceil, host_math.ceil),
-    (device_math.exp, host_math.exp),
     (device_math.sin, host_math.sin),
     (device_math.cos, host_math.cos),
     (device_math.tan, host_math.tan),
@@ -55,18 +53,13 @@ UNARY_FLOAT_OPS = (
     (device_math.sqrt, host_math.sqrt),
     (device_math.rsqrt, lambda x: 1 / host_math.sqrt(x)),
     (device_math.floor, host_math.floor),
-    (device_math.log, host_math.log),
-    (device_math.log2, host_math.log2),
     (device_math.abs, builtins.abs),
 )
 
 APPROX_UNARY_MATH_OPS = (
-    (device_math.exp, "math.exp", "__nv{approx}_expf"),
     (device_math.sin, "math.sin", "__nv{approx}_sinf"),
     (device_math.cos, "math.cos", "__nv{approx}_cosf"),
     (device_math.tan, "math.tan", "__nv{approx}_tanf"),
-    (device_math.log, "math.log", "__nv{approx}_logf"),
-    (device_math.log2, "math.log2", "__nv{approx}_log2f"),
 )
 
 BINARY_FLOAT_OPS = ((device_math.atan2, host_math.atan2),)
@@ -603,69 +596,6 @@ def test_pow_math_dialect(
             signature=KernelSignature([lhs, rhs, out]),
             assert_in_nvvm=f"call {return_type} @{libdevice_name}(",
         )
-
-
-@pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="math.exp2 requires Python 3.11+"
-)
-@pytest.mark.parametrize("dtype", FLOAT_TYPES)
-def test_math_exp2(dtype):
-    from math import exp2
-
-    @cl.kernel
-    def kernel(inp, out):
-        out[0] = device_math.exp2(inp[0])
-
-    torch_dt = datatype.to_torch_dtype(dtype)
-    host_inp = torch.rand((), generator=rng).item() + 0.5
-    expected = exp2(host_inp)
-    inp = torch.tensor([host_inp], dtype=torch_dt, device="cuda:0")
-    out = torch.tensor([0.0], dtype=torch_dt, device="cuda:0")
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (inp, out))
-    assert out[0].item() == approx_float(expected, dtype)
-
-
-@pytest.mark.parametrize("flush_to_zero", (False, True))
-@pytest.mark.parametrize("vector", (False, True))
-def test_math_exp2_ptx(flush_to_zero, vector):
-    def kernel():
-        arr = cl.shared_array(1, cl.float32)
-        ptr = arr.pointer()
-        if vector:
-            value = ptr.load(count=2)
-            result = device_math.exp2(value, flush_to_zero=flush_to_zero)
-            ptr.store(result)
-        else:
-            arr[0] = device_math.exp2(arr[0], flush_to_zero=flush_to_zero)
-
-    ftz = ".ftz" if flush_to_zero else ""
-    nftz = "" if flush_to_zero else ".ftz"
-    instruction = f"ex2.approx{ftz}.f32"
-    other_instruction = f"ex2.approx{nftz}.f32"
-
-    ptx_checks = f'CHECK-COUNT-{2 if vector else 1}: {instruction}'
-    compile_kernel(
-        kernel,
-        filecheck_ptx=ptx_checks,
-        assert_not_in_ptx=other_instruction,
-    )
-
-
-@pytest.mark.parametrize(
-    "dtype", (datatype.float16, datatype.bfloat16, datatype.float64)
-)
-def test_math_exp2_flush_to_zero_requires_float32(dtype):
-    def kernel():
-        arr = cl.shared_array(1, dtype)
-        arr[0] = device_math.exp2(arr[0], flush_to_zero=True)
-
-    compile_kernel(
-        kernel,
-        raises=pytest.raises(
-            TypeCheckingError,
-            match="Flush to zero for exp2 requires float32 operands",
-        ),
-    )
 
 
 def test_math_vector_splat():

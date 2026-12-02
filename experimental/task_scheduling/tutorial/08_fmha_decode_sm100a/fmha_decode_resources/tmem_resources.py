@@ -41,7 +41,7 @@ def rescale(old, new):
     return (
         cl.float32(0)
         if old == NEG_MAX
-        else cl.exp2((old - new) * (128**-0.5 * 1.4426950408889634), flush_to_zero=True)
+        else cl.exp2_fast((old - new) * (128**-0.5 * 1.4426950408889634), flush_to_zero=True)
     )
 
 
@@ -242,7 +242,7 @@ class SmemPResource(ts.MemoryResource):
         for k in cl.static_iter(range(4)):
             score_pair = cl.Vector(scores[2 * k], scores[2 * k + 1])
             shifted = cl.sub(score_pair, new_max, rounding_mode=cl.RoundingMode.RN)
-            p_pair = cl.exp2(
+            p_pair = cl.exp2_fast(
                 shifted * pair_vector(128**-0.5 * 1.4426950408889634), flush_to_zero=True
             )
             probabilities += (

@@ -1797,7 +1797,7 @@ def lower_math_unary(
     else:
         raise NotImplementedError(f"Unknown math unary operation {operation.fn}")
     attributes = (
-        _math_fast_attributes(operation.approx)
+        _math_fast_attributes(operation.fast)
         if operation.fn in fastmath_operations
         else ()
     )

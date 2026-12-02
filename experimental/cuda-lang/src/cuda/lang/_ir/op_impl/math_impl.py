@@ -288,31 +288,47 @@ def math_negative_impl(x: Var):
     return unary("neg", UNARY_INT_FLOAT, x)
 
 
-@impl(cl_math.exp2)
-def math_exp2_impl(x: Var, flush_to_zero: Var):
-    x_ty = require_scalar_or_vector_float_type(x)
-    if not require_constant_bool(flush_to_zero):
-        return add_operation(MathUnaryOperation, x_ty, fn="exp2", x=x)
-
-    dtype = x_ty.tensor_dtype()
-    if dtype != datatype.float32:
+@impl(cl_math.exp_fast, fixed_args=["exp"])
+@impl(cl_math.log_fast, fixed_args=["log"])
+@impl(cl_math.log2_fast, fixed_args=["log2"])
+def math_unary_fast_ftz_impl(fn: str, x: Var, flush_to_zero: Var):
+    ty = require_scalar_or_vector_type(x, datatype.is_unrestricted_float)
+    dtype = ty.tensor_dtype()
+    name = f"{fn}_fast"
+    ftz = require_constant_bool(flush_to_zero)
+    if dtype == datatype.float64:
         raise TypeCheckingError(
-            "Flush to zero for exp2 requires float32 operands, "
-            f"but got {dtype}"
+            f"{name} does not support {dtype} operands; use {fn} instead."
         )
-
-    def exp2_ftz(value):
-        return add_operation(
-            MathUnaryOperation,
-            ScalarTy(datatype.float32),
-            fn="exp2",
-            x=value,
-            flush_to_zero=True,
+    if ftz and dtype != datatype.float32:
+        raise TypeCheckingError(
+            f"{name} with {dtype} operands requires flush_to_zero=False; got True."
         )
+    return add_operation(MathUnaryOperation, ty, fn=fn, x=x, fast=True, flush_to_zero=ftz)
 
-    return vector_elementwise_apply(exp2_ftz, x)
+
+@impl(cl_math.exp2_fast)
+def math_exp2_fast_impl(x: Var, flush_to_zero: Var):
+    ty = require_scalar_or_vector_type(x, datatype.is_unrestricted_float)
+    dtype = ty.tensor_dtype()
+    ftz = require_constant_bool(flush_to_zero)
+    if dtype == datatype.float64:
+        message = f"exp2_fast does not support {dtype} operands; use exp2 instead."
+        raise TypeCheckingError(message)
+    if dtype != datatype.float32:
+        required_ftz = dtype == datatype.bfloat16
+        if ftz != required_ftz:
+            raise TypeCheckingError(
+                f"exp2_fast with {dtype} operands requires "
+                f"flush_to_zero={required_ftz}; got {ftz}."
+            )
+    return add_operation(MathUnaryOperation, ty, fn="exp2", x=x, fast=True, flush_to_zero=ftz)
 
 
+@impl(cl_math.exp, fixed_args=["exp"])
+@impl(cl_math.exp2, fixed_args=["exp2"])
+@impl(cl_math.log, fixed_args=["log"])
+@impl(cl_math.log2, fixed_args=["log2"])
 @impl(cl_math.ceil, fixed_args=["ceil"])
 @impl(cl_math.sinh, fixed_args=["sinh"])
 @impl(cl_math.cosh, fixed_args=["cosh"])
@@ -321,16 +337,13 @@ def math_exp2_impl(x: Var, flush_to_zero: Var):
 @impl(cl_math.rsqrt, fixed_args=["rsqrt"])
 @impl(cl_math.floor, fixed_args=["floor"])
 def math_float_unary_impl(fn: str, x: Var):
-    x_ty = require_scalar_or_vector_float_type(x)
+    x_ty = require_scalar_or_vector_type(x, datatype.is_unrestricted_float)
     return add_operation(MathUnaryOperation, x_ty, fn=fn, x=x)
 
 
-@impl(cl_math.exp, fixed_args=["exp"])
 @impl(cl_math.sin, fixed_args=["sin"])
 @impl(cl_math.cos, fixed_args=["cos"])
 @impl(cl_math.tan, fixed_args=["tan"])
-@impl(cl_math.log, fixed_args=["log"])
-@impl(cl_math.log2, fixed_args=["log2"])
 def math_float_approx_unary_impl(fn: str, x: Var, approx: Var):
     x_ty = require_scalar_or_vector_float_type(x)
     return add_operation(
@@ -338,7 +351,7 @@ def math_float_approx_unary_impl(fn: str, x: Var, approx: Var):
         x_ty,
         fn=fn,
         x=x,
-        approx=require_constant_bool(approx),
+        fast=require_constant_bool(approx),
     )
 
 
@@ -350,7 +363,7 @@ def math_sincos_impl(x: Var, approx: Var):
         (x_ty, x_ty),
         fn="sincos",
         x=x,
-        approx=require_constant_bool(approx),
+        fast=require_constant_bool(approx),
     )
     return build_tuple(results)
 

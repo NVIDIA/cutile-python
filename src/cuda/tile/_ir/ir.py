@@ -710,6 +710,10 @@ class Operation:
     def generate_llvm(self, ctx):
         raise NotImplementedError(f"generate_llvm() not implemented for {type(self)}")
 
+    def rewrite_for_all_backends(self):
+        """Return replacement IR supported by both lang backends, or NotImplemented."""
+        return NotImplemented
+
     def rewrite_before_llvm_gen(self):
         return NotImplemented
 

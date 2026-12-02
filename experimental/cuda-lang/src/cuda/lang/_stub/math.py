@@ -177,23 +177,66 @@ def ceil(x, /):
 
 
 @simt_stub
-def exp(x, /, *, approx=False):
-    """Compute ``e`` raised to the power ``x``.
+def exp(x, /):
+    """Compute exp(x) with CUDA C++ math accuracy.
 
     Args:
-        approx: Whether to use an approximate implementation if one is available
-            for the given operand types.
+        x: Input scalar or vector with dtype float16, bfloat16, float32,
+            or float64.
+
+    Accuracy:
+        See the `CUDA math accuracy table
+        <https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html#exponential-functions>`_.
     """
     ...
 
 
 @simt_stub
-def exp2(x, /, *, flush_to_zero=False):
-    """Compute ``2`` raised to the power ``x``.
+def exp_fast(x, /, *, flush_to_zero=False):
+    """Compute exp(x) with fast approximation.
 
     Args:
-        flush_to_zero: If true, flush subnormal inputs and results to
-            sign-preserving zero. This option requires ``float32`` operands.
+        x: Input scalar or vector with dtype float16, bfloat16, or float32.
+        flush_to_zero (const bool): Defaults to False. If True,
+            flush subnormal inputs and results to sign-preserving zero.
+            Set True when preserving subnormal values is unnecessary.
+            True is supported only for float32; float16 and bfloat16
+            require False.
+    """
+    ...
+
+
+@simt_stub
+def exp2(x, /):
+    """Compute ``2**x`` with CUDA C++ math accuracy.
+
+    Args:
+        x: Input scalar or vector with dtype float16, bfloat16, float32,
+            or float64.
+
+    Accuracy:
+        See the `CUDA math accuracy table
+        <https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html#exponential-functions>`_.
+    """
+    ...
+
+
+@simt_stub
+def exp2_fast(x, /, *, flush_to_zero=False):
+    """Compute ``2**x`` with fast approximation.
+
+    Args:
+        x: Input scalar or vector with dtype float16, bfloat16, or float32.
+        flush_to_zero (const bool): Defaults to False. If True,
+            flush subnormal inputs and results to sign-preserving zero.
+            Set True when preserving subnormal values is unnecessary.
+            float32 accepts either value. float16 requires False.
+            bfloat16 requires explicit True; its default False is rejected.
+
+    Accuracy:
+        float32 has a maximum error of 2 ULP from the correctly rounded.
+        float16 has a maximum relative error of ``2**-9.9`` for finite nonzero results.
+        bfloat16 has a maximum relative error of ``2**-7`` for finite nonzero results.
     """
     ...
 
@@ -279,23 +322,65 @@ def floor(x, /):
 
 
 @simt_stub
-def log(x, /, *, approx=False):
-    """Compute the natural logarithm of ``x``.
+def log(x, /):
+    """Compute the natural logarithm of ``x`` with CUDA C++ math accuracy.
 
     Args:
-        approx: Whether to use an approximate implementation if one is available
-            for the given operand types.
+        x: Input scalar or vector with dtype float16, bfloat16, float32,
+            or float64.
+
+    Accuracy:
+        See the `CUDA math accuracy table
+        <https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html#exponential-functions>`_.
     """
     ...
 
 
 @simt_stub
-def log2(x, /, *, approx=False):
-    """Compute the base-2 logarithm of ``x``.
+def log_fast(x, /, *, flush_to_zero=False):
+    """Compute the natural logarithm of ``x`` with fast approximation.
 
     Args:
-        approx: Whether to use an approximate implementation if one is available
-            for the given operand types.
+        x: Input scalar or vector with dtype float16, bfloat16, or float32.
+        flush_to_zero (const bool): Whether to flush subnormal inputs and
+            results to sign-preserving zero. Defaults to False. Set True
+            when preserving subnormal values is unnecessary. True is
+            supported only for float32; float16 and bfloat16 require False.
+    """
+    ...
+
+
+@simt_stub
+def log2(x, /):
+    """Compute the base-2 logarithm of ``x`` with CUDA C++ math accuracy.
+
+    Args:
+        x: Input scalar or vector with dtype float16, bfloat16, float32,
+            or float64.
+
+    Accuracy:
+        See the `CUDA math accuracy table
+        <https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html#exponential-functions>`_.
+    """
+    ...
+
+
+@simt_stub
+def log2_fast(x, /, *, flush_to_zero=False):
+    """Compute the base-2 logarithm of ``x`` with fast approximation.
+
+    Args:
+        x: Input scalar or vector with dtype float16, bfloat16, or float32.
+        flush_to_zero (const bool): Whether to flush subnormal inputs and
+            results to sign-preserving zero. Defaults to False. Set True
+            when preserving subnormal values is unnecessary. True is
+            supported only for float32; float16 and bfloat16 require False.
+
+    Accuracy:
+        float32 has maximum absolute error ``2**-22`` for ``0.5 < x < 2``;
+        other positive finite inputs have maximum relative error ``2**-22``.
+        For half types these bounds apply before round-to-nearest-even
+        narrowing, which adds rounding error in the result dtype.
     """
     ...
 
@@ -463,7 +548,9 @@ __all__ = (
     "negative",
     "ceil",
     "exp",
+    "exp_fast",
     "exp2",
+    "exp2_fast",
     "where",
     "sin",
     "cos",
@@ -476,7 +563,9 @@ __all__ = (
     "rsqrt",
     "floor",
     "log",
+    "log_fast",
     "log2",
+    "log2_fast",
     "abs",
     "atan2",
     "isnan",

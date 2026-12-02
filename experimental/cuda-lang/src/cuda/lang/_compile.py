@@ -33,6 +33,7 @@ from cuda.lang._ir import ir
 from cuda.lang._passes.ast2hir import get_function_hir
 from cuda.lang._passes.ir2mlir import ir2mlir
 from cuda.lang._passes.flatten_cfg import flatten_cfg
+from cuda.lang._passes.rewrite_shared_ops import rewrite_shared_ops
 from cuda.lang._passes.simt_semantics import simt_semantic_analysis
 from cuda.lang._passes.handle_dyn_shared_mem import handle_dynamic_shared_memory
 from cuda.lang.compilation import (
@@ -269,6 +270,8 @@ def _transform_ir(
         )
     with timer.phase("ir.eliminate_assign_ops"):
         eliminate_assign_ops(func_ir)
+    with timer.phase("ir.rewrite_shared_ops"):
+        rewrite_shared_ops(func_ir)
     with timer.phase("ir.dead_code_elimination"):
         dead_code_elimination_pass(func_ir)
 

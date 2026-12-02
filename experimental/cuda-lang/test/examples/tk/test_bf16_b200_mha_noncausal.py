@@ -711,7 +711,7 @@ def mha_kernel(
                 if not invalid:
                     scale = cl.float32(SCALE_LOG2)
                     lse_value = (
-                        row_max * scale + cl.log2(row_sum, approx=True)
+                        row_max * scale + cl.log2_fast(row_sum)
                     ) * cl.float32(LN2)
                 m_tile = m_base + rank * 2 + qid
                 lse_index = (

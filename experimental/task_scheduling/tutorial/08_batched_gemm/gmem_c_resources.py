@@ -69,8 +69,8 @@ def _apply_gated_activation_pair(linear0, linear1, gate0, gate1):
         gate_scaled0, gate_scaled1,
         cl.float32(-1.4426950408889634), cl.float32(-1.4426950408889634),
     )
-    exp0 = cl.exp2(neg0, flush_to_zero=True)
-    exp1 = cl.exp2(neg1, flush_to_zero=True)
+    exp0 = cl.exp2_fast(neg0, flush_to_zero=True)
+    exp1 = cl.exp2_fast(neg1, flush_to_zero=True)
     denom0, denom1 = _fadd2(
         exp0, exp1, cl.float32(1.0), cl.float32(1.0)
     )
