@@ -8,6 +8,7 @@ from typing import Sequence, Mapping
 from cuda.lang._ir import ir
 from cuda.lang._ir import type as ir_type
 from cuda.lang._target import TargetInfo
+from cuda.lang._enums import RoundingMode
 
 from .. import _llvm_bitcode as llvm
 from .._llvm_bitcode import BitcodeBuilder, DATALAYOUT_PTX
@@ -240,18 +241,27 @@ def _try_rewrite_before_llvm_gen(ctx: LLVMLoweringContext, op: ir.Operation) -> 
     return True
 
 
+RoundingModeSuffix = {RoundingMode.RN: "rn", RoundingMode.RZ: "rz",
+                      RoundingMode.RM: "rd", RoundingMode.RP: "ru"}
 def libdevice_math(base_name: str, result_dtype: datatype.DType, *operands: ir.Var,
-                   fast: bool = False) -> ir.Var:
+                   fast: bool = False, rounding_mode: RoundingMode | None = None) -> ir.Var:
     """Call a scalar-result math function using its declared argument types."""
     from cuda.lang._ir.op_defs import call_libdevice_function
     from cuda.lang._ir.op_impl.vector_impl import vector_elementwise_apply
     from cuda.lang._stub import _libdevice
     from cuda.tile._ir.arithmetic_ops import astype
 
-    if result_dtype == datatype.float64:
+    if rounding_mode is not None:
+        assert not fast
+        direction = RoundingModeSuffix[rounding_mode]
+        precision = "d" if result_dtype == datatype.float64 else "f"
+        operation = "rcp" if base_name == "reciprocal" else base_name
+        name = f"{precision}{operation}_{direction}"
+    elif result_dtype == datatype.float64:
         name = base_name
     else:
-        name = f"fast_{base_name}f" if fast else f"{base_name}f"
+        # exp2f already provides the PTX approximation; there is no fast_exp2f.
+        name = f"fast_{base_name}f" if fast and base_name != "exp2" else f"{base_name}f"
     stub = getattr(_libdevice, "__nv_" + name)
     result = vector_elementwise_apply(
         lambda *args: call_libdevice_function(stub, *args), *operands)

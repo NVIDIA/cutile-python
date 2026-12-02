@@ -177,6 +177,7 @@ Math
     fma
     truediv
     reciprocal
+    reciprocal_fast
     floordiv
     mod
     integer_remainder
@@ -198,7 +199,9 @@ Math
     log2
     log2_fast
     sqrt
+    sqrt_fast
     rsqrt
+    rsqrt_fast
     sin
     cos
     sincos

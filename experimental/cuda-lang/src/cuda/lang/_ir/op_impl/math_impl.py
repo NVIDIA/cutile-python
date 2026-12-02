@@ -13,7 +13,6 @@ import cuda.lang._datatype as datatype
 from cuda.lang._exception import TypeCheckingError
 from cuda.lang._ir.ir import Var, add_operation
 from .vector_impl import vector_elementwise_apply
-from .inline_ptx_impl import inline_ptx
 from cuda.lang._ir.type import (
     ScalarTy,
     TensorLikeTy,
@@ -134,18 +133,6 @@ def math_fma_impl(
     y = promote_and_broadcast_to(y, ty)
     z = promote_and_broadcast_to(z, ty)
 
-    rounding_modes = (
-        RoundingMode.RM,
-        RoundingMode.RN,
-        RoundingMode.RP,
-        RoundingMode.RZ,
-    )
-    if rounding_mode not in rounding_modes:
-        valid = ", ".join(str(mode) for mode in rounding_modes)
-        raise TypeCheckingError(
-            f"fma does not support {rounding_mode}. Use one of {valid}."
-        )
-
     if saturation_mode == SaturationMode.SATFINITE:
         raise TypeCheckingError(
             "fma does not implement SaturationMode.SATFINITE yet"
@@ -193,30 +180,43 @@ def math_truediv_impl(x: Var, y: Var, approx: Var):
     return astype(value, dtype)
 
 
-@impl(cl_math.reciprocal)
-def math_reciprocal_impl(x: Var, rounding_mode: Var, flush_to_zero: Var):
-    ty = require_scalar_or_vector_float_type(x)
+@impl(cl_math.sqrt, fixed_args=["sqrt"])
+@impl(cl_math.reciprocal, fixed_args=["reciprocal"])
+def math_unary_rounded_impl(fn: str, x: Var, rounding_mode: Var, flush_to_zero: Var):
+    ty = require_scalar_or_vector_type(x, datatype.is_unrestricted_float)
+    mode = require_constant_enum(rounding_mode, RoundingMode)
+    ftz = require_constant_bool(flush_to_zero)
+    if ftz and ty.tensor_dtype() != datatype.float32:
+        raise TypeCheckingError(f"{fn} flush_to_zero=True is supported only for float32 operands")
+    return add_operation(MathUnaryOperation, ty, fn=fn, x=x,
+                         rounding_mode=mode, flush_to_zero=ftz)
+
+
+@impl(cl_math.rsqrt)
+def math_rsqrt_impl(x: Var, flush_to_zero: Var):
+    ty = require_scalar_or_vector_type(x, datatype.is_unrestricted_float)
+    ftz = require_constant_bool(flush_to_zero)
+    if ftz and ty.tensor_dtype() != datatype.float32:
+        raise TypeCheckingError("rsqrt flush_to_zero=True is supported only for float32 operands")
+    return add_operation(MathUnaryOperation, ty, fn="rsqrt", x=x, flush_to_zero=ftz)
+
+
+@impl(cl_math.rsqrt_fast, fixed_args=["rsqrt"])
+@impl(cl_math.sqrt_fast, fixed_args=["sqrt"])
+@impl(cl_math.reciprocal_fast, fixed_args=["reciprocal"])
+def math_unary_rounded_fast_impl(fn: str, x: Var, flush_to_zero: Var):
+    ty = require_scalar_or_vector_type(x, datatype.is_unrestricted_float)
     dtype = ty.tensor_dtype()
-    if dtype not in (datatype.float32, datatype.float64):
-        raise TypeCheckingError("reciprocal requires float32 or float64 operands")
-    rounding_mode = require_constant_enum(rounding_mode, RoundingMode)
-    flush_to_zero = require_constant_bool(flush_to_zero)
-    if rounding_mode not in (
-        RoundingMode.RN, RoundingMode.RZ, RoundingMode.RM, RoundingMode.RP,
-        RoundingMode.APPROX,
-    ):
-        raise TypeCheckingError(f"reciprocal does not support {rounding_mode}")
-    if dtype == datatype.float64 and flush_to_zero != (rounding_mode == RoundingMode.APPROX):
-        raise TypeCheckingError("float64 reciprocal requires flush_to_zero only with APPROX")
-
-    mode = rounding_mode.name.lower()
-    ftz = ".ftz" if flush_to_zero else ""
-    instruction = f"rcp.{mode}{ftz}.f{dtype.bitwidth} %0, %1;"
-
-    def scalar_reciprocal(value):
-        return inline_ptx(instruction, dtype, value)[0]
-
-    return vector_elementwise_apply(scalar_reciprocal, x)
+    ftz = require_constant_bool(flush_to_zero)
+    name = f"{fn}_fast"
+    if dtype == datatype.float64:
+        if fn == "sqrt":
+            raise TypeCheckingError(f"{name} does not support float64 operands; use sqrt instead")
+        if not ftz:
+            raise TypeCheckingError(f"{name} with float64 operands requires flush_to_zero=True")
+    elif ftz and dtype != datatype.float32:
+        raise TypeCheckingError(f"{name} flush_to_zero=True is supported only for float32 operands")
+    return add_operation(MathUnaryOperation, ty, fn=fn, x=x, fast=True, flush_to_zero=ftz)
 
 
 @impl(cl_math.bitwise_and, fixed_args=["and_"])
@@ -333,8 +333,6 @@ def math_exp2_fast_impl(x: Var, flush_to_zero: Var):
 @impl(cl_math.sinh, fixed_args=["sinh"])
 @impl(cl_math.cosh, fixed_args=["cosh"])
 @impl(cl_math.tanh, fixed_args=["tanh"])
-@impl(cl_math.sqrt, fixed_args=["sqrt"])
-@impl(cl_math.rsqrt, fixed_args=["rsqrt"])
 @impl(cl_math.floor, fixed_args=["floor"])
 def math_float_unary_impl(fn: str, x: Var):
     x_ty = require_scalar_or_vector_type(x, datatype.is_unrestricted_float)

@@ -128,14 +128,43 @@ def truediv(x, y, /, *, approx=False):
 
 
 @simt_stub
-def reciprocal(x, /, *, rounding_mode: RoundingMode = RoundingMode.RN,
-               flush_to_zero: bool = False):
-    """Compute ``1 / x`` for float32 or float64 scalars and vectors.
+def reciprocal(x, /, *, rounding_mode=RoundingMode.RN, flush_to_zero=False):
+    """Compute ``1 / x`` with CUDA C++ math accuracy by default.
 
     Args:
-        rounding_mode: RN, RZ, RM, RP, or APPROX.
-        flush_to_zero: Whether to flush subnormal inputs and results to
-            sign-preserving zero.
+        x: Input scalar or vector with dtype float16, bfloat16, float32,
+            or float64.
+        rounding_mode (const RoundingMode): RN (default), RZ, RM, or RP.
+        flush_to_zero (const bool): Defaults to False. If True,
+            flush subnormal inputs and results to sign-preserving zero.
+            True is supported only for float32; float16, bfloat16,
+            and float64 require False.
+
+    Accuracy:
+        Float32 and float64 results are correctly rounded in the selected
+        direction without FTZ. Directed half modes are correctly rounded;
+        half RN follows CUDA C++ math accuracy.
+        See the `CUDA math accuracy table
+        <https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html>`_.
+    """
+    ...
+
+
+@simt_stub
+def reciprocal_fast(x, /, *, flush_to_zero=False):
+    """Compute ``1 / x`` with fast approximation.
+
+    Args:
+        x: Input scalar or vector with dtype float16, bfloat16, float32,
+            or float64.
+        flush_to_zero (const bool): Defaults to False. If True,
+            flush subnormal inputs and results to sign-preserving zero.
+            float32 accepts either value. float16 and bfloat16 require False.
+            float64 requires explicit True; its default False is rejected.
+
+    Accuracy:
+        Float64 uses a reduced-precision approximation whose low 32 result
+        bits are zero.
     """
     ...
 
@@ -304,14 +333,78 @@ def tanh(x, /):
 
 
 @simt_stub
-def sqrt(x, /):
-    """Compute the square root of ``x``."""
+def sqrt(x, /, *, rounding_mode=RoundingMode.RN, flush_to_zero=False):
+    """Compute the square root of ``x`` with CUDA C++ math accuracy by default.
+
+    Args:
+        x: Input scalar or vector with dtype float16, bfloat16, float32,
+            or float64.
+        rounding_mode (const RoundingMode): RN (default), RZ, RM, or RP.
+        flush_to_zero (const bool): Defaults to False. If True,
+            flush subnormal inputs and results to sign-preserving zero.
+            True is supported only for float32; float16, bfloat16,
+            and float64 require False.
+
+    Accuracy:
+        Float32 and float64 results are correctly rounded in the selected
+        direction without FTZ. Directed half modes are correctly rounded;
+        half RN follows CUDA C++ math accuracy.
+        See the `CUDA math accuracy table
+        <https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html>`_.
+    """
     ...
 
 
 @simt_stub
-def rsqrt(x, /):
-    """Compute the reciprocal square root of ``x``."""
+def sqrt_fast(x, /, *, flush_to_zero=False):
+    """Compute the square root of ``x`` with fast approximation.
+
+    Args:
+        x: Input scalar or vector with dtype float16, bfloat16, or float32.
+        flush_to_zero (const bool): Defaults to False. If True,
+            flush subnormal inputs and results to sign-preserving zero.
+            True is supported only for float32; float16 and bfloat16
+            require False.
+    """
+    ...
+
+
+@simt_stub
+def rsqrt(x, /, *, flush_to_zero=False):
+    """Compute the reciprocal square root of ``x`` with CUDA C++ math accuracy.
+
+    Args:
+        x: Input scalar or vector with dtype float16, bfloat16, float32,
+            or float64.
+        flush_to_zero (const bool): Defaults to False. If True,
+            flush subnormal inputs and results to sign-preserving zero.
+            True is supported only for float32; float16, bfloat16,
+            and float64 require False.
+
+    Accuracy:
+        Results are not guaranteed to be correctly rounded.
+        See the `CUDA math accuracy table
+        <https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html>`_.
+    """
+    ...
+
+
+@simt_stub
+def rsqrt_fast(x, /, *, flush_to_zero=False):
+    """Compute the reciprocal square root of ``x`` with fast approximation.
+
+    Args:
+        x: Input scalar or vector with dtype float16, bfloat16, float32,
+            or float64.
+        flush_to_zero (const bool): Defaults to False. If True,
+            flush subnormal inputs and results to sign-preserving zero.
+            float32 accepts either value. float16 and bfloat16 require False.
+            float64 requires explicit True; its default False is rejected.
+
+    Accuracy:
+        Results are not guaranteed to be correctly rounded. Float64 uses a
+        reduced-precision approximation whose low 32 result bits are zero.
+    """
     ...
 
 
@@ -541,6 +634,7 @@ __all__ = (
     "fma",
     "truediv",
     "reciprocal",
+    "reciprocal_fast",
     "floordiv",
     "mod",
     "integer_remainder",
@@ -560,7 +654,9 @@ __all__ = (
     "cosh",
     "tanh",
     "sqrt",
+    "sqrt_fast",
     "rsqrt",
+    "rsqrt_fast",
     "floor",
     "log",
     "log_fast",

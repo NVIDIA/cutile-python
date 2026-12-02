@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from cuda.lang import _datatype as datatype
 from cuda.lang._exception import TypeCheckingError
+from cuda.lang._enums import RoundingMode
 from cuda.lang._ir.ir import Var, add_operation
 from cuda.lang._ir.op_defs import MathUnaryOperation, call_intrinsic
 from cuda.lang._ir.op_impl.core_api_impl import bitcast
@@ -25,6 +26,32 @@ _COEFFICIENTS = {
     "log2_e_bf16": float.fromhex("0x1.715478p0"),
     "ln2": float.fromhex("0x1.62e430p-1"),
     "exp2_f16_bias": 2.0 ** -24,
+}
+
+_F32_TO_F16_DIRECTED_INTRINSICS = {
+    RoundingMode.RZ: nvvm.f2h_rz,
+    RoundingMode.RM: nvvm.f2h_rm,
+    RoundingMode.RP: nvvm.f2h_rp,
+}
+
+_F32_TO_BF16_DIRECTED_INTRINSICS = {
+    RoundingMode.RZ: nvvm.f2bf16_rz,
+    RoundingMode.RM: nvvm.f2bf16_rm,
+    RoundingMode.RP: nvvm.f2bf16_rp,
+}
+
+_SQRT_FTZ_INTRINSICS = {
+    RoundingMode.RN: nvvm.sqrt_rn_ftz_f,
+    RoundingMode.RZ: nvvm.sqrt_rz_ftz_f,
+    RoundingMode.RM: nvvm.sqrt_rm_ftz_f,
+    RoundingMode.RP: nvvm.sqrt_rp_ftz_f,
+}
+
+_RCP_FTZ_INTRINSICS = {
+    RoundingMode.RN: nvvm.rcp_rn_ftz_f,
+    RoundingMode.RZ: nvvm.rcp_rz_ftz_f,
+    RoundingMode.RM: nvvm.rcp_rm_ftz_f,
+    RoundingMode.RP: nvvm.rcp_rp_ftz_f,
 }
 
 # CUDA FP16 post-narrowing corrections. exp/log match input bits; log2 matches result bits.
@@ -48,11 +75,18 @@ class MathUnaryHalfEmulator:
     x: Var
     fast: bool = False
     ftz: bool = False
+    rounding_mode: RoundingMode | None = None
 
     def rewrite(self):
         dtype = self.x.get_type().tensor_dtype()
         assert dtype in (datatype.float16, datatype.bfloat16)
+        fast, ftz = self.fast, self.ftz
         match self.fn, dtype, self.fast:
+            case "sqrt" | "reciprocal", _, False if self.rounding_mode == RoundingMode.RN:
+                # CUDA's half RN recipe uses an approximate FP32 operation.
+                fast, ftz = True, dtype == datatype.float16
+            case "rsqrt", _, False:
+                fast, ftz = True, dtype == datatype.float16
             case "exp", _, False:
                 return self._rewrite_exp()
             case "exp2", datatype.float16, False:
@@ -64,8 +98,19 @@ class MathUnaryHalfEmulator:
 
         widened = astype(self.x, datatype.float32)
         result = add_operation(MathUnaryOperation, widened.get_type(), fn=self.fn, x=widened,
-                               fast=self.fast, flush_to_zero=self.ftz)
+                               fast=fast, flush_to_zero=ftz,
+                               rounding_mode=None if fast else self.rounding_mode)
+        if self.rounding_mode not in (None, RoundingMode.RN):
+            return vector_elementwise_apply(self._narrow_directed, result)
         return astype(result, dtype)
+
+    def _narrow_directed(self, value: Var):
+        dtype = self.x.get_type().tensor_dtype()
+        if dtype == datatype.float16:
+            intrinsic = _F32_TO_F16_DIRECTED_INTRINSICS[self.rounding_mode]
+            return bitcast(call_intrinsic(intrinsic, value), dtype)
+        intrinsic = _F32_TO_BF16_DIRECTED_INTRINSICS[self.rounding_mode]
+        return call_intrinsic(intrinsic, value)
 
     def _rewrite_exp2_fast(self):
         dtype = self.x.get_type().tensor_dtype()
@@ -156,25 +201,57 @@ class MathUnaryHalfEmulator:
 
 @dataclass
 class MathUnaryFtzLowering:
-    """Build the NVVM recipe for a unary operation with FTZ enabled."""
+    """Build the NVVM recipe for a unary operation with explicit FTZ control."""
 
     fn: str
     x: Var
     fast: bool = False
+    ftz: bool = True
+    rounding_mode: RoundingMode | None = None
 
     def rewrite(self):
         match self.fn:
-            case "exp":
+            case "sqrt":
+                scalar = self._scalar_sqrt
+            case "reciprocal":
+                scalar = self._scalar_rcp
+            case "rsqrt":
+                scalar = self._scalar_rsqrt
+            case "exp" if self.ftz:
                 scalar = self._scalar_exp
-            case "exp2":
+            case "exp2" if self.ftz:
                 scalar = self._scalar_exp2
-            case "log":
+            case "log" if self.ftz:
                 scalar = self._scalar_log
-            case "log2":
+            case "log2" if self.ftz:
                 scalar = self._scalar_log2
             case _:
-                raise NotImplementedError(f"FTZ lowering for {self.fn!r} is not implemented")
+                return NotImplemented
         return vector_elementwise_apply(scalar, self.x)
+
+    def _scalar_sqrt(self, value: Var):
+        if self.fast:
+            intrinsic = nvvm.sqrt_approx_ftz_f if self.ftz else nvvm.sqrt_approx_f
+        else:
+            intrinsic = _SQRT_FTZ_INTRINSICS[self.rounding_mode]
+        return call_intrinsic(intrinsic, value)
+
+    def _scalar_rcp(self, value: Var):
+        if self.fast:
+            if value.get_type().tensor_dtype() == datatype.float64:
+                intrinsic = nvvm.rcp_approx_ftz_d
+            else:
+                intrinsic = nvvm.rcp_approx_ftz_f if self.ftz else nvvm.rcp_approx_f
+        else:
+            intrinsic = _RCP_FTZ_INTRINSICS[self.rounding_mode]
+        return call_intrinsic(intrinsic, value)
+
+    def _scalar_rsqrt(self, value: Var):
+        if value.get_type().tensor_dtype() == datatype.float64:
+            intrinsic = nvvm.rsqrt_approx_ftz_d if self.ftz else nvvm.rsqrt_approx_d
+        else:
+            intrinsic = nvvm.rsqrt_approx_ftz_f if self.ftz else nvvm.rsqrt_approx_f
+        return call_intrinsic(intrinsic, value)
 
     def _scalar_exp(self, value: Var):
         coefficient = strictly_typed_const(_COEFFICIENTS["log2_e"], ScalarTy(datatype.float32))
