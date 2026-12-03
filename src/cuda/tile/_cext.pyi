@@ -1483,7 +1483,8 @@ def _make_constant_0d_tensor(value: int | float | bool, dtype: DType, use_tile: 
 
 
 def _binary_arithmetic_tensorlike(fn: str, x: Any, y: Any, rounding_mode: Any,
-                                  flush_to_zero: bool, propagate_nan: bool, /) -> Any:
+                                  flush_to_zero: bool, propagate_nan: bool,
+                                  saturate: bool = False, /) -> Any:
     ...
 
 

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Sequence, Mapping
+from typing import Callable, Sequence, Mapping
 
 from cuda.lang._ir import ir
 from cuda.lang._ir import type as ir_type
@@ -200,7 +200,9 @@ def _lower_ops(ctx: LLVMLoweringContext, ops: Sequence[ir.Operation]):
     for op in ops:
         with op.loc, ctx.change_loc(op.loc):
             try:
-                if _try_rewrite_before_llvm_gen(ctx, op):
+                if _try_rewrite(ctx, op, op.rewrite_for_all_backends):
+                    continue
+                if _try_rewrite(ctx, op, op.rewrite_before_llvm_gen):
                     continue
 
                 result_values = op.generate_llvm(ctx)
@@ -217,13 +219,14 @@ def _lower_ops(ctx: LLVMLoweringContext, ops: Sequence[ir.Operation]):
                 raise InternalError(f"Internal error: {e}") from e
 
 
-def _try_rewrite_before_llvm_gen(ctx: LLVMLoweringContext, op: ir.Operation) -> bool:
-    # Default implementation always returns NotImplemented -- skip it
-    if op.rewrite_before_llvm_gen.__func__ is op.rewrite_before_llvm_gen:
+def _try_rewrite(ctx: LLVMLoweringContext, op: ir.Operation, rewrite: Callable) -> bool:
+    # Skip the default hooks, which always return NotImplemented.
+    if rewrite.__func__ in (ir.Operation.rewrite_for_all_backends,
+                            ir.Operation.rewrite_before_llvm_gen):
         return False
 
     with ir.TileBuilder(ctx.ir_ctx, ctx._loc) as ir_builder:
-        result = op.rewrite_before_llvm_gen()
+        result = rewrite()
 
     if result is NotImplemented:
         return False
@@ -233,6 +236,7 @@ def _try_rewrite_before_llvm_gen(ctx: LLVMLoweringContext, op: ir.Operation) -> 
 
     assert len(result) == len(op.result_vars)
 
+    # Replacement operations may themselves need shared or LLVM-specific rewrites.
     _lower_ops(ctx, ir_builder.ops)
 
     for old_var, new_var in zip(op.result_vars, result):
@@ -273,25 +277,28 @@ def libdevice_math(base_name: str, result_dtype: datatype.DType,
 
 def libdevice_sincos(x: ir.Var, result_dtype: datatype.DType, *,
                      fast: bool = False) -> tuple[ir.Var, ir.Var]:
-    """Lower scalar sincos with output buffers matching the libdevice signature."""
+    """Call sincos for scalars or vectors using scalar output buffers."""
     from cuda.lang._ir.op_defs import call_libdevice_function
     from cuda.lang._ir.op_impl.pointer_impl import load_pointer
+    from cuda.lang._ir.op_impl.vector_impl import vector_elementwise_apply
     from cuda.lang._ir.ops import alloc_local_memory
     from cuda.lang._stub import _libdevice
     from cuda.tile._ir.arithmetic_ops import astype
 
-    if result_dtype == datatype.float64:
+    compute_dtype = datatype.float64 if result_dtype == datatype.float64 else datatype.float32
+    if compute_dtype == datatype.float64:
         stub = _libdevice.__nv_sincos
-        compute_dtype = datatype.float64
     else:
         stub = _libdevice.__nv_fast_sincosf if fast else _libdevice.__nv_sincosf
-        compute_dtype = datatype.float32
 
-    sin_ptr = alloc_local_memory(compute_dtype, 1)
-    cos_ptr = alloc_local_memory(compute_dtype, 1)
-    call_libdevice_function(stub, x, sin_ptr, cos_ptr)
-    return (astype(load_pointer(sin_ptr), result_dtype),
-            astype(load_pointer(cos_ptr), result_dtype))
+    def scalar_sincos(value):
+        sin_ptr = alloc_local_memory(compute_dtype, 1)
+        cos_ptr = alloc_local_memory(compute_dtype, 1)
+        call_libdevice_function(stub, astype(value, compute_dtype), sin_ptr, cos_ptr)
+        return (astype(load_pointer(sin_ptr), result_dtype),
+                astype(load_pointer(cos_ptr), result_dtype))
+
+    return vector_elementwise_apply(scalar_sincos, x)
 
 
 @dataclass(frozen=True)

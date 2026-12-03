@@ -12,7 +12,7 @@ import cuda.lang._datatype as datatype
 from cuda.lang._exception import TypeCheckingError
 from cuda.lang.compilation import KernelSignature
 
-from .cuda_reference import run_reference, unary_reference_source
+from .cuda_reference import run_reference, unary_reference_source, unary_pair_reference_source
 from ..util import compile_kernel
 
 
@@ -259,4 +259,79 @@ def test_tan_fast_reject():
     compile_kernel(kernel, raises=pytest.raises(
         TypeCheckingError,
         match="tan_fast does not support float64 operands; use tan instead.",
+    ))
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=str)
+def test_sincos(dtype, compile_cuda):
+    @cl.kernel
+    def kernel(input, sine, cosine):
+        i = cl.thread_index(0)
+        s, c = cl.sincos(input[i])
+        sine[i], cosine[i] = s, c
+
+    if dtype in (cl.float16, cl.bfloat16):
+        statements = "first = hsin(x); second = hcos(x);"
+    else:
+        function = "sincosf" if dtype == cl.float32 else "sincos"
+        statements = f"{function}(x, &first, &second);"
+    torch_dtype = datatype.to_torch_dtype(dtype)
+    values = [-0.0, 0.0, -4, -0.5, 0.125, 1, 4, torch.finfo(torch_dtype).tiny / 2,
+              float("inf"), -float("inf"), float("nan")]
+    if dtype == cl.float16:
+        # The hsin/hcos correction inputs must also be preserved by the paired API.
+        special = torch.tensor([0x32B3, 0x5CB0, 0x2B7C], dtype=torch.uint16).view(torch.float16)
+        values += special.tolist() + (-special).tolist() + [65504, -65504]
+    inputs = torch.tensor(values, dtype=torch_dtype, device="cuda")
+    sine, cosine = torch.empty_like(inputs), torch.empty_like(inputs)
+    reference = compile_cuda(unary_pair_reference_source(dtype, statements))
+    stream = torch.cuda.current_stream()
+    expected = run_reference(stream, reference, inputs, num_outputs=2)
+    cl.launch(stream, (1,), (inputs.numel(),), kernel, (inputs, sine, cosine))
+    for result, target in zip((sine, cosine), expected):
+        torch.testing.assert_close(result, target, rtol=0, atol=0, equal_nan=True)
+        zeros = target == 0
+        assert torch.equal(torch.signbit(result[zeros]), torch.signbit(target[zeros]))
+
+
+# Same PTX error budgets as standalone sin_fast/cos_fast on [-2*pi, 2*pi].
+# Half results also include RN narrowing; FP16 subnormal rounding adds 2^-25.
+@pytest.mark.parametrize("dtype,rtol", [
+    (cl.float16, 2.0 ** -11), (cl.bfloat16, 2.0 ** -8), (cl.float32, 0),
+])
+def test_sincos_fast(dtype, rtol):
+    @cl.kernel
+    def kernel(input, sine, cosine):
+        i = cl.thread_index(0)
+        s, c = cl.sincos_fast(input[i])
+        sine[i], cosine[i] = s, c
+
+    torch_dtype = datatype.to_torch_dtype(dtype)
+    inputs = torch.tensor([-4, -0.5, -0.0, 0.0, 0.125, 1, 4], dtype=torch_dtype, device="cuda")
+    if dtype == cl.float32:
+        inputs = torch.cat((inputs, inputs.new_tensor([2.0 ** -127, -2.0 ** -127])))
+    sine, cosine = torch.empty_like(inputs), torch.empty_like(inputs)
+    expected_ptx = ("sin.approx.f32", "cos.approx.f32")
+    signature = KernelSignature.from_kernel_args(kernel, (inputs, sine, cosine))
+    compile_kernel(kernel, signature, assert_in_ptx=expected_ptx)
+    cl.launch(torch.cuda.current_stream(), (1,), (inputs.numel(),), kernel, (inputs, sine, cosine))
+    x = inputs.to(torch.float64)
+    narrowing_error = 2.0 ** -25 if dtype == cl.float16 else 0
+    for result, target, error in ((sine, torch.sin(x), 2.0 ** -20.5),
+                                  (cosine, torch.cos(x), 2.0 ** -20.4)):
+        atol = (1 + rtol) * error + narrowing_error
+        torch.testing.assert_close(result.to(torch.float64), target, rtol=rtol, atol=atol)
+        zeros = target == 0
+        assert torch.equal(torch.signbit(result[zeros]), torch.signbit(target[zeros]))
+
+
+def test_sincos_fast_reject():
+    def kernel():
+        data = cl.shared_array(1, cl.float64)
+        sine, cosine = cl.sincos_fast(data[0])
+        data[0] = sine + cosine
+
+    compile_kernel(kernel, raises=pytest.raises(
+        TypeCheckingError,
+        match="sincos_fast does not support float64 operands; use sincos instead",
     ))

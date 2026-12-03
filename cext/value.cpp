@@ -2554,7 +2554,8 @@ static Expected<RefPtr<TensorBase>> fpowi_tensorlike(BorrowedValue x, BorrowedVa
 static RefPtr<TensorBase> symbolic_tensor_arith(TensorBase* x, TensorBase* y,
                                                 BinaryArithmeticOp op,
                                                 std::optional<RoundingMode> rounding_mode,
-                                                bool flush_to_zero, bool propagate_nan) {
+                                                bool flush_to_zero, bool propagate_nan,
+                                                bool saturate = false) {
     using B = BinaryArithmeticOp;
     PyPtr x_var = tensor_to_ir_var(x);
     if (!x_var) return {};
@@ -2593,9 +2594,11 @@ static RefPtr<TensorBase> symbolic_tensor_arith(TensorBase* x, TensorBase* y,
                 ? enum_to_pyobject(*rounding_mode) : Py_None;
         PyObject* py_ftz = flush_to_zero ? Py_True : Py_False;
         PyObject* py_propnan = propagate_nan ? Py_True : Py_False;
+        PyObject* py_saturate = saturate ? Py_True : Py_False;
 
         result_var = steal(PyObject_CallFunctionObjArgs(
-                func, fn, x_var.get(), y_var.get(), py_rounding_mode, py_ftz, py_propnan, nullptr));
+                func, fn, x_var.get(), y_var.get(), py_rounding_mode, py_ftz, py_propnan,
+                py_saturate, nullptr));
     }
     if (!result_var) return {};
 
@@ -2606,7 +2609,9 @@ static Expected<Value> binary_arithmetic_tensorlike(
         BorrowedValue x, BorrowedValue y, BinaryArithmeticOp op,
         std::optional<RoundingMode> rounding_mode = {},
         bool flush_to_zero = false,
-        bool propagate_nan = false) {
+        bool propagate_nan = false,
+        bool saturate = false) {
+    // TODO: Constant folding currently ignores arithmetic modifiers, including saturation.
     RefPtr<TensorBase> x_tensor, y_tensor;
     if (!prepare_tensorlike_operands(x, y, &x_tensor, &y_tensor))
         return Value::not_implemented();
@@ -2716,7 +2721,8 @@ static Expected<Value> binary_arithmetic_tensorlike(
     }
 
     RefPtr<TensorBase> res = symbolic_tensor_arith(
-            x_tensor.get(), y_tensor.get(), op, rounding_mode, flush_to_zero, propagate_nan);
+            x_tensor.get(), y_tensor.get(), op, rounding_mode, flush_to_zero, propagate_nan,
+            saturate);
     if (!res) return ErrorRaised;
     return Value::from_tensor(std::move(res));
 }
@@ -2735,9 +2741,9 @@ static std::optional<BinaryArithmeticOp> binary_arithmetic_op_from_fn(PyObject* 
 
 static PyObject* py_binary_arithmetic_tensorlike(PyObject*, PyObject* args) {
     PyObject *fn, *x, *y, *py_rounding_mode;
-    int flush_to_zero, propagate_nan;
-    if (!PyArg_ParseTuple(args, "UOOOpp:_binary_arithmetic_tensorlike",
-            &fn, &x, &y, &py_rounding_mode, &flush_to_zero, &propagate_nan))
+    int flush_to_zero, propagate_nan, saturate = 0;
+    if (!PyArg_ParseTuple(args, "UOOOpp|p:_binary_arithmetic_tensorlike",
+            &fn, &x, &y, &py_rounding_mode, &flush_to_zero, &propagate_nan, &saturate))
         return nullptr;
 
     std::optional<BinaryArithmeticOp> op = binary_arithmetic_op_from_fn(fn);
@@ -2753,7 +2759,7 @@ static PyObject* py_binary_arithmetic_tensorlike(PyObject*, PyObject* args) {
     BorrowedValue x_val = borrowed_value_from_pyobject(x);
     BorrowedValue y_val = borrowed_value_from_pyobject(y);
     Expected<Value> res = binary_arithmetic_tensorlike(
-            x_val, y_val, *op, rounding_mode, flush_to_zero, propagate_nan);
+            x_val, y_val, *op, rounding_mode, flush_to_zero, propagate_nan, saturate);
 
     if (res.is_ok() && res->is_not_implemented()) {
         res = make_error(Error::kTypeError, "Unsupported operand types for ",

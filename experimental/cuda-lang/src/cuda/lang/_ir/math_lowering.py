@@ -6,17 +6,20 @@ from dataclasses import dataclass
 
 from cuda.lang import _datatype as datatype
 from cuda.lang._exception import TypeCheckingError
-from cuda.lang._enums import RoundingMode
+from cuda.lang._enums import RoundingMode, SaturationMode
 from cuda.lang._ir.ir import Var, add_operation
-from cuda.lang._ir.op_defs import MathUnaryOperation, call_intrinsic
+from cuda.lang._ir.op_defs import (
+    FmaOperation, MathUnaryOperation, call_intrinsic,
+)
 from cuda.lang._ir.op_impl.core_api_impl import bitcast
 from cuda.lang._ir.op_impl.vector_impl import vector_elementwise_apply
-from cuda.lang._ir.type import ScalarTy
+from cuda.lang._ir.type import ScalarTy, VectorTy
 from cuda.lang._stub import nvvm
 from cuda.lang._target import TargetInfo
 from cuda.tile._ir.arithmetic_ops import (
+    RawBinaryArithmeticOperation,
     astype, binary_arithmetic_tensorlike_raw, binary_bitwise_tensorlike_raw,
-    compare_tensorlike, unary_raw, where,
+    compare_tensorlike, promote_and_broadcast_to, unary_raw, where,
 )
 from cuda.tile._ir.core_ops import strictly_typed_const
 
@@ -72,6 +75,138 @@ _RCP_FTZ_INTRINSICS = {
     RoundingMode.RZ: nvvm.rcp_rz_ftz_f,
     RoundingMode.RM: nvvm.rcp_rm_ftz_f,
     RoundingMode.RP: nvvm.rcp_rp_ftz_f,
+}
+
+_DIV_FTZ_INTRINSICS = {
+    RoundingMode.RN: nvvm.div_rn_ftz_f,
+    RoundingMode.RZ: nvvm.div_rz_ftz_f,
+    RoundingMode.RM: nvvm.div_rm_ftz_f,
+    RoundingMode.RP: nvvm.div_rp_ftz_f,
+}
+
+
+def _narrow_half(value: Var, dtype, rounding_mode):
+    if rounding_mode in (None, RoundingMode.RN):
+        return astype(value, dtype)
+    if dtype == datatype.float16:
+        intrinsic = _F32_TO_F16_DIRECTED_INTRINSICS[rounding_mode]
+        return bitcast(call_intrinsic(intrinsic, value), dtype)
+    return call_intrinsic(_F32_TO_BF16_DIRECTED_INTRINSICS[rounding_mode], value)
+
+
+_ARITHMETIC_ROUNDING_FLAGS = {
+    RoundingMode.RN: 1, RoundingMode.RM: 2, RoundingMode.RP: 3, RoundingMode.RZ: 4,
+}
+
+
+_ADD_F32_SAT_INTRINSICS = {
+    (RoundingMode.RN, False): nvvm.add_rn_sat_f,
+    (RoundingMode.RN, True): nvvm.add_rn_ftz_sat_f,
+    (RoundingMode.RZ, False): nvvm.add_rz_sat_f,
+    (RoundingMode.RZ, True): nvvm.add_rz_ftz_sat_f,
+    (RoundingMode.RM, False): nvvm.add_rm_sat_f,
+    (RoundingMode.RM, True): nvvm.add_rm_ftz_sat_f,
+    (RoundingMode.RP, False): nvvm.add_rp_sat_f,
+    (RoundingMode.RP, True): nvvm.add_rp_ftz_sat_f,
+}
+
+_FMA_F32_SAT_INTRINSICS = {
+    (RoundingMode.RN, False): nvvm.fma_rn_sat_f,
+    (RoundingMode.RN, True): nvvm.fma_rn_ftz_sat_f,
+    (RoundingMode.RZ, False): nvvm.fma_rz_sat_f,
+    (RoundingMode.RZ, True): nvvm.fma_rz_ftz_sat_f,
+    (RoundingMode.RM, False): nvvm.fma_rm_sat_f,
+    (RoundingMode.RM, True): nvvm.fma_rm_ftz_sat_f,
+    (RoundingMode.RP, False): nvvm.fma_rp_sat_f,
+    (RoundingMode.RP, True): nvvm.fma_rp_ftz_sat_f,
+}
+
+_ADD_INTRINSICS = {
+    (datatype.float32, RoundingMode.RN, False): nvvm.add_rn_f,
+    (datatype.float32, RoundingMode.RN, True): nvvm.add_rn_ftz_f,
+    (datatype.float64, RoundingMode.RN, False): nvvm.add_rn_d,
+    (datatype.float32, RoundingMode.RZ, False): nvvm.add_rz_f,
+    (datatype.float32, RoundingMode.RZ, True): nvvm.add_rz_ftz_f,
+    (datatype.float64, RoundingMode.RZ, False): nvvm.add_rz_d,
+    (datatype.float32, RoundingMode.RM, False): nvvm.add_rm_f,
+    (datatype.float32, RoundingMode.RM, True): nvvm.add_rm_ftz_f,
+    (datatype.float64, RoundingMode.RM, False): nvvm.add_rm_d,
+    (datatype.float32, RoundingMode.RP, False): nvvm.add_rp_f,
+    (datatype.float32, RoundingMode.RP, True): nvvm.add_rp_ftz_f,
+    (datatype.float64, RoundingMode.RP, False): nvvm.add_rp_d,
+}
+
+_PACKED_BINARY_INTRINSICS = {
+    ("add", False): nvvm.add_packed_f32x2,
+    ("add", True): nvvm.add_ftz_packed_f32x2,
+    ("sub", False): nvvm.sub_packed_f32x2,
+    ("sub", True): nvvm.sub_ftz_packed_f32x2,
+    ("mul", False): nvvm.mul_packed_f32x2,
+    ("mul", True): nvvm.mul_ftz_packed_f32x2,
+}
+
+
+_MUL_INTRINSICS = {
+    (datatype.float32, RoundingMode.RN, False): nvvm.mul_rn_f,
+    (datatype.float32, RoundingMode.RN, True): nvvm.mul_rn_ftz_f,
+    (datatype.float64, RoundingMode.RN, False): nvvm.mul_rn_d,
+    (datatype.float32, RoundingMode.RZ, False): nvvm.mul_rz_f,
+    (datatype.float32, RoundingMode.RZ, True): nvvm.mul_rz_ftz_f,
+    (datatype.float64, RoundingMode.RZ, False): nvvm.mul_rz_d,
+    (datatype.float32, RoundingMode.RM, False): nvvm.mul_rm_f,
+    (datatype.float32, RoundingMode.RM, True): nvvm.mul_rm_ftz_f,
+    (datatype.float64, RoundingMode.RM, False): nvvm.mul_rm_d,
+    (datatype.float32, RoundingMode.RP, False): nvvm.mul_rp_f,
+    (datatype.float32, RoundingMode.RP, True): nvvm.mul_rp_ftz_f,
+    (datatype.float64, RoundingMode.RP, False): nvvm.mul_rp_d,
+}
+
+_FMA_PLAIN_INTRINSICS = {
+    (datatype.float32, RoundingMode.RN, False): nvvm.fma_rn_f,
+    (datatype.float32, RoundingMode.RN, True): nvvm.fma_rn_ftz_f,
+    (datatype.float64, RoundingMode.RN, False): nvvm.fma_rn_d,
+    (datatype.float32, RoundingMode.RZ, False): nvvm.fma_rz_f,
+    (datatype.float32, RoundingMode.RZ, True): nvvm.fma_rz_ftz_f,
+    (datatype.float64, RoundingMode.RZ, False): nvvm.fma_rz_d,
+    (datatype.float32, RoundingMode.RM, False): nvvm.fma_rm_f,
+    (datatype.float32, RoundingMode.RM, True): nvvm.fma_rm_ftz_f,
+    (datatype.float64, RoundingMode.RM, False): nvvm.fma_rm_d,
+    (datatype.float32, RoundingMode.RP, False): nvvm.fma_rp_f,
+    (datatype.float32, RoundingMode.RP, True): nvvm.fma_rp_ftz_f,
+    (datatype.float64, RoundingMode.RP, False): nvvm.fma_rp_d,
+}
+
+_HALF_FMA_PLAIN_INTRINSICS = {
+    (datatype.float16, False, 1): nvvm.fma_rn_f16,
+    (datatype.float16, False, 2): nvvm.fma_rn_f16x2,
+    (datatype.float16, True, 1): nvvm.fma_rn_ftz_f16,
+    (datatype.float16, True, 2): nvvm.fma_rn_ftz_f16x2,
+    (datatype.bfloat16, False, 1): nvvm.fma_rn_bf16,
+    (datatype.bfloat16, False, 2): nvvm.fma_rn_bf16x2,
+}
+
+_HALF_SAT_INTRINSICS = {
+    ("add", False, 1): nvvm.add_rn_sat_f16,
+    ("add", False, 2): nvvm.add_rn_sat_v2f16,
+    ("add", True, 1): nvvm.add_rn_ftz_sat_f16,
+    ("add", True, 2): nvvm.add_rn_ftz_sat_v2f16,
+    ("mul", False, 1): nvvm.mul_rn_sat_f16,
+    ("mul", False, 2): nvvm.mul_rn_sat_v2f16,
+    ("mul", True, 1): nvvm.mul_rn_ftz_sat_f16,
+    ("mul", True, 2): nvvm.mul_rn_ftz_sat_v2f16,
+    ("fma", False, 1): nvvm.fma_rn_sat_f16,
+    ("fma", False, 2): nvvm.fma_rn_sat_f16x2,
+    ("fma", True, 1): nvvm.fma_rn_ftz_sat_f16,
+    ("fma", True, 2): nvvm.fma_rn_ftz_sat_f16x2,
+}
+
+_HALF_FMA_RELU_INTRINSICS = {
+    (datatype.float16, False, 1): nvvm.fma_rn_relu_f16,
+    (datatype.float16, False, 2): nvvm.fma_rn_relu_f16x2,
+    (datatype.float16, True, 1): nvvm.fma_rn_ftz_relu_f16,
+    (datatype.float16, True, 2): nvvm.fma_rn_ftz_relu_f16x2,
+    (datatype.bfloat16, False, 1): nvvm.fma_rn_relu_bf16,
+    (datatype.bfloat16, False, 2): nvvm.fma_rn_relu_bf16x2,
 }
 
 # CUDA FP16 post-narrowing corrections: exp/log match input bits, log2 matches
@@ -135,12 +270,7 @@ class MathUnaryHalfEmulator:
         return astype(result, dtype)
 
     def _narrow_directed(self, value: Var):
-        dtype = self.x.get_type().tensor_dtype()
-        if dtype == datatype.float16:
-            intrinsic = _F32_TO_F16_DIRECTED_INTRINSICS[self.rounding_mode]
-            return bitcast(call_intrinsic(intrinsic, value), dtype)
-        intrinsic = _F32_TO_BF16_DIRECTED_INTRINSICS[self.rounding_mode]
-        return call_intrinsic(intrinsic, value)
+        return _narrow_half(value, self.x.get_type().tensor_dtype(), self.rounding_mode)
 
     def _rewrite_exp2_fast(self):
         dtype = self.x.get_type().tensor_dtype()
@@ -384,3 +514,265 @@ class MathUnaryFtzLowering:
 
     def _scalar_log2(self, value: Var):
         return call_intrinsic(nvvm.lg2_approx_ftz_f, value)
+
+
+def rewrite_sincos(operation: MathUnaryOperation):
+    ty = operation.x.get_type()
+    dtype = ty.tensor_dtype()
+    if operation.fast or dtype in (datatype.float32, datatype.float64):
+        from cuda.lang._passes.ir2llvm import libdevice_sincos
+        return libdevice_sincos(operation.x, dtype, fast=operation.fast)
+    # Preserve the standalone standard half recipes, including FP16 corrections.
+    return tuple(add_operation(
+        MathUnaryOperation, ty, fn=fn, x=operation.x,
+    ) for fn in ("sin", "cos"))
+
+
+def rewrite_pow(operation: RawBinaryArithmeticOperation):
+    from cuda.lang._passes.ir2llvm import libdevice_math
+
+    assert not operation.flush_to_zero
+    dtype = operation.lhs.get_type().tensor_dtype()
+    compute_dtype = datatype.float32 if dtype.bitwidth == 16 else dtype
+    x, y = (astype(value, compute_dtype) for value in (operation.lhs, operation.rhs))
+    result = libdevice_math(
+        "pow", compute_dtype, x, y, fast=operation.rounding_mode == RoundingMode.APPROX,
+    )
+    return astype(result, dtype)
+
+
+@dataclass
+class MathDivLowering:
+    """Lower division modifiers and CUDA's half-specific RN recipes locally."""
+
+    x: Var
+    y: Var
+    rounding_mode: RoundingMode = RoundingMode.RN
+    ftz: bool = False
+
+    def rewrite(self):
+        dtype = self.x.get_type().tensor_dtype()
+        if dtype in (datatype.float16, datatype.bfloat16):
+            if self.rounding_mode == RoundingMode.RN:
+                scalar = self._scalar_half_rn if dtype == datatype.float16 else self._scalar_bf16_rn
+                return vector_elementwise_apply(scalar, self.x, self.y)
+            x = astype(self.x, datatype.float32)
+            y = astype(self.y, datatype.float32)
+            result = binary_arithmetic_tensorlike_raw(
+                "truediv", x, y, rounding_mode=self.rounding_mode,
+            )
+            # The fast modes specify the approximation; half results narrow with RN.
+            narrow_mode = (None if self.rounding_mode in (RoundingMode.FULL, RoundingMode.APPROX)
+                           else self.rounding_mode)
+            return vector_elementwise_apply(
+                lambda value: _narrow_half(value, dtype, narrow_mode), result,
+            )
+        fast = self.rounding_mode in (RoundingMode.FULL, RoundingMode.APPROX)
+        if not fast and not self.ftz:
+            from cuda.lang._passes.ir2llvm import libdevice_math
+            return libdevice_math("div", dtype, self.x, self.y, rounding_mode=self.rounding_mode)
+        return vector_elementwise_apply(self._scalar_native, self.x, self.y)
+
+    def _scalar_native(self, x: Var, y: Var):
+        if self.rounding_mode == RoundingMode.FULL:
+            intrinsic = nvvm.div_full_ftz if self.ftz else nvvm.div_full
+        elif self.rounding_mode == RoundingMode.APPROX:
+            intrinsic = nvvm.div_approx_ftz_f if self.ftz else nvvm.div_approx_f
+        else:
+            intrinsic = _DIV_FTZ_INTRINSICS[self.rounding_mode]
+        return call_intrinsic(intrinsic, x, y)
+
+    def _scalar_half_rn(self, x: Var, y: Var):
+        # CUDA __hdiv: use an approximate reciprocal, then refine small nonzero
+        # half results by a residual FMA and a quotient-correction FMA.
+        x = astype(x, datatype.float32)
+        y = astype(y, datatype.float32)
+        reciprocal = call_intrinsic(nvvm.rcp_approx_ftz_f, y)
+        quotient = binary_arithmetic_tensorlike_raw("mul", reciprocal, x)
+        result = astype(quotient, datatype.float16)
+        u16 = ScalarTy(datatype.uint16)
+        magnitude = binary_bitwise_tensorlike_raw(
+            "and_", bitcast(result, datatype.uint16), strictly_typed_const(0x7fff, u16),
+        )
+        small = compare_tensorlike("lt", magnitude, strictly_typed_const(0x008f, u16))
+        nonzero = compare_tensorlike("gt", magnitude, strictly_typed_const(0, u16))
+        refine = binary_bitwise_tensorlike_raw("and_", small, nonzero)
+        residual = call_intrinsic(nvvm.fma_rn_f, unary_raw("neg", y), quotient, x)
+        corrected = call_intrinsic(nvvm.fma_rn_f, reciprocal, residual, quotient)
+        return where(refine, astype(corrected, datatype.float16), result)
+
+    def _scalar_bf16_rn(self, x: Var, y: Var):
+        # div.approx has restricted denominator range. CUDA scales a large
+        # denominator by 1/4 and rescales the result without FTZ, preserving
+        # BF16 subnormal quotients such as 1 / 2^127.
+        x = astype(x, datatype.float32)
+        y = astype(y, datatype.float32)
+        f32 = ScalarTy(datatype.float32)
+        magnitude = call_intrinsic(nvvm.fabs, y)
+        large = compare_tensorlike("ge", magnitude, strictly_typed_const(2.0 ** 126, f32))
+        quarter = strictly_typed_const(0.25, f32)
+        scaled = binary_arithmetic_tensorlike_raw("mul", y, quarter)
+        denominator = where(large, scaled, y)
+        quotient = call_intrinsic(nvvm.div_approx_f, x, denominator)
+        rescaled = call_intrinsic(nvvm.fma_rn_f, quotient, quarter,
+                                  strictly_typed_const(-0.0, f32))
+        return astype(where(large, rescaled, quotient), datatype.bfloat16)
+
+
+def _can_pack_f32_arithmetic(ty, *, saturate=False):
+    return (
+        isinstance(ty, VectorTy)
+        and ty.tensor_dtype() == datatype.float32
+        and ty.length % 2 == 0
+        and TargetInfo.get_current().major >= 10
+        and not saturate
+    )
+
+
+def rewrite_binary_arithmetic(operation: RawBinaryArithmeticOperation):
+    """Legalize binary arithmetic once for both lang backends."""
+    ty = operation.lhs.get_type()
+    dtype = ty.tensor_dtype()
+    has_modifiers = (operation.rounding_mode is not None
+                     or operation.flush_to_zero or operation.saturate)
+    bf16_without_native_arithmetic = (
+        dtype == datatype.bfloat16 and TargetInfo.get_current().major < 9
+    )
+    if not has_modifiers and not bf16_without_native_arithmetic:
+        return NotImplemented
+    if dtype in (datatype.float16, datatype.bfloat16):
+        directed_rounding = operation.rounding_mode not in (None, RoundingMode.RN)
+        if directed_rounding or bf16_without_native_arithmetic:
+            return _emulate_binary_half(operation)
+        return vector_elementwise_apply(
+            lambda x, y: _native_binary_arithmetic(operation, x, y),
+            operation.lhs, operation.rhs, supported_widths=(2, 1),
+        )
+    if _can_pack_f32_arithmetic(ty, saturate=operation.saturate):
+        intrinsic = _PACKED_BINARY_INTRINSICS[operation.fn, operation.flush_to_zero]
+        flags = strictly_typed_const(
+            _ARITHMETIC_ROUNDING_FLAGS[operation.rounding_mode or RoundingMode.RN],
+            ScalarTy(datatype.int32),
+        )
+        return call_intrinsic(intrinsic, flags, operation.lhs, operation.rhs)
+    return vector_elementwise_apply(
+        lambda x, y: _native_binary_arithmetic(operation, x, y),
+        operation.lhs, operation.rhs,
+    )
+
+
+def _emulate_binary_half(operation: RawBinaryArithmeticOperation):
+    dtype = operation.lhs.get_type().tensor_dtype()
+    x = astype(operation.lhs, datatype.float32)
+    y = astype(operation.rhs, datatype.float32)
+    # Preserve FP32 vectors so their packed lowering remains available.
+    result = binary_arithmetic_tensorlike_raw(
+        operation.fn, x, y, rounding_mode=operation.rounding_mode,
+    )
+    return vector_elementwise_apply(
+        lambda value: _narrow_half(value, dtype, operation.rounding_mode), result,
+    )
+
+
+def _native_binary_arithmetic(operation: RawBinaryArithmeticOperation, x: Var, y: Var):
+    fn = operation.fn
+    if fn == "sub":
+        # Floating subtraction is addition with an exactly negated second operand.
+        y, fn = unary_raw("neg", y), "add"
+    dtype = x.get_type().tensor_dtype()
+    width = x.get_type().length if isinstance(x.get_type(), VectorTy) else 1
+    mode = operation.rounding_mode or RoundingMode.RN
+    ftz, sat = operation.flush_to_zero, operation.saturate
+    if sat and dtype == datatype.float16:
+        return call_intrinsic(_HALF_SAT_INTRINSICS[fn, ftz, width], x, y)
+    if sat and fn == "add":
+        return call_intrinsic(_ADD_F32_SAT_INTRINSICS[mode, ftz], x, y)
+    if dtype == datatype.float16 and ftz:
+        # The public NVVM stubs have no unsaturated half add/mul FTZ form.
+        # In RN, fma(x, 1, y) is add(x, y), and fma(x, y, -0) is mul(x, y),
+        # including signed zero. Native half FMA also performs logical-half FTZ.
+        constant = 1.0 if fn == "add" else -0.0
+        constant = promote_and_broadcast_to(
+            strictly_typed_const(constant, ScalarTy(datatype.float16)), x.get_type(),
+        )
+        operands = (x, constant, y) if fn == "add" else (x, y, constant)
+        return call_intrinsic(_HALF_FMA_PLAIN_INTRINSICS[dtype, True, width], *operands)
+    if dtype in (datatype.float32, datatype.float64):
+        intrinsics = _MUL_INTRINSICS if fn == "mul" else _ADD_INTRINSICS
+        result = call_intrinsic(intrinsics[dtype, mode, ftz], x, y)
+    else:
+        result = binary_arithmetic_tensorlike_raw(fn, x, y)
+    # NVVM has no dedicated FP32 mul.sat stub. Saturating the rounded product
+    # preserves PTX's clamp/NaN semantics and permits instruction combining.
+    return call_intrinsic(nvvm.saturate_f, result) if sat else result
+
+
+@dataclass
+class MathFmaLowering:
+    """Preserve native half RN fusion; emulate directed half with fused FP32."""
+
+    x: Var
+    y: Var
+    z: Var
+    rounding_mode: RoundingMode
+    ftz: bool
+    saturation_mode: SaturationMode
+    relu: bool
+    oob: bool
+
+    def rewrite(self):
+        ty = self.x.get_type()
+        dtype = ty.tensor_dtype()
+        if dtype in (datatype.float16, datatype.bfloat16):
+            return self._rewrite_half(dtype)
+        if _can_pack_f32_arithmetic(ty, saturate=self.saturation_mode != SaturationMode.NONE):
+            return self._packed_fma()
+        return vector_elementwise_apply(self._native, self.x, self.y, self.z)
+
+    def _rewrite_half(self, dtype):
+        if self.rounding_mode != RoundingMode.RN:
+            return self._emulate_half(dtype)
+        if self.oob:
+            _require_math_arch("fma(oob=True)", dtype, 90)
+        elif self.relu or dtype == datatype.bfloat16:
+            _require_math_arch("fma", dtype, 80)
+        return vector_elementwise_apply(
+            self._native, self.x, self.y, self.z, supported_widths=(2, 1),
+        )
+
+    def _emulate_half(self, dtype):
+        x, y, z = (astype(value, datatype.float32) for value in (self.x, self.y, self.z))
+        result = add_operation(
+            FmaOperation, x.get_type(), x=x, y=y, z=z,
+            rounding_mode=self.rounding_mode, flush_to_zero=False,
+            saturation_mode=SaturationMode.NONE, relu=False, oob=False,
+        )
+        return vector_elementwise_apply(
+            lambda value: _narrow_half(value, dtype, self.rounding_mode), result,
+        )
+
+    def _packed_fma(self):
+        intrinsic = nvvm.fma_ftz_packed_f32x2 if self.ftz else nvvm.fma_packed_f32x2
+        flags = strictly_typed_const(
+            _ARITHMETIC_ROUNDING_FLAGS[self.rounding_mode], ScalarTy(datatype.int32),
+        )
+        return call_intrinsic(intrinsic, flags, self.x, self.y, self.z)
+
+    def _native(self, x: Var, y: Var, z: Var):
+        dtype = x.get_type().tensor_dtype()
+        width = x.get_type().length if isinstance(x.get_type(), VectorTy) else 1
+        if self.oob:
+            intrinsic = nvvm.fma_rn_oob_relu if self.relu else nvvm.fma_rn_oob
+            return call_intrinsic(intrinsic, x, y, z)
+        if self.relu:
+            return call_intrinsic(_HALF_FMA_RELU_INTRINSICS[dtype, self.ftz, width], x, y, z)
+        if self.saturation_mode == SaturationMode.SAT:
+            intrinsic = (_HALF_SAT_INTRINSICS["fma", self.ftz, width]
+                         if dtype == datatype.float16 else
+                         _FMA_F32_SAT_INTRINSICS[self.rounding_mode, self.ftz])
+            return call_intrinsic(intrinsic, x, y, z)
+        if dtype in (datatype.float16, datatype.bfloat16):
+            intrinsic = _HALF_FMA_PLAIN_INTRINSICS[dtype, self.ftz, width]
+        else:
+            intrinsic = _FMA_PLAIN_INTRINSICS[dtype, self.rounding_mode, self.ftz]
+        return call_intrinsic(intrinsic, x, y, z)

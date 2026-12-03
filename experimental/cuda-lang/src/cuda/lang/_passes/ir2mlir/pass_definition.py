@@ -673,75 +673,6 @@ def lower_raw_unary_arith(
     return [mlir_op(operand=context.get_var(operation.operand))]
 
 
-def _lower_binary_arith_with_nvvm_modifiers(
-    context: MLIRLoweringContext,
-    operation: ops.RawBinaryArithmeticOperation,
-    res_type: ir_type.TensorLikeTy,
-) -> Sequence[mlir.Value]:
-    res_dtype = res_type.tensor_dtype()
-    rounding_mode = operation.rounding_mode or RoundingMode.RN
-    result_mlir_type = ir_type_to_mlir_type(res_type)
-    operands = (
-        context.get_var(operation.lhs),
-        context.get_var(operation.rhs),
-    )
-    attributes = (
-        (
-            "rnd",
-            mlir.nvvm.FPRoundingModeAttr(
-                value=_NVVM_ROUNDING_MODES[rounding_mode]
-            ),
-        ),
-        ("ftz", mlir.BoolAttr(value=operation.flush_to_zero)),
-    )
-
-    packed_f32x2 = (
-        isinstance(res_type, ir_type.VectorTy)
-        and res_type.length >= 2
-        and res_type.length % 2 == 0
-        and res_dtype == datatype.float32
-    )
-    target = context.target_info
-    if packed_f32x2 and (target.major, target.minor) >= (10, 0):
-        result = mlir.add_operation(
-            name=f"nvvm.{operation.fn}.packed.f32x2",
-            result_type=result_mlir_type,
-            operands=operands,
-            properties=(),
-            attributes=attributes,
-        )
-        return [result]
-
-    def _lower_nvvm_op(lhs, rhs):
-        return mlir.add_operation(
-            name=f"nvvm.{operation.fn}f",
-            result_type=lhs.type,
-            operands=(lhs, rhs),
-            properties=(),
-            attributes=attributes,
-        )
-
-    if not isinstance(res_type, ir_type.VectorTy) or res_type.length == 2:
-        return [_lower_nvvm_op(*operands)]
-
-    result = mlir.llvm.add_PoisonOp(res_type=result_mlir_type)
-    for index in range(res_type.length):
-        position = mlir_constant_of_type(T.i32(), index)
-        elements = tuple(
-            mlir.llvm.add_ExtractElementOp(
-                vector=operand,
-                position=position,
-            )
-            for operand in operands
-        )
-        result = mlir.llvm.add_InsertElementOp(
-            vector=result,
-            value=_lower_nvvm_op(*elements),
-            position=position,
-        )
-    return [result]
-
-
 def _lower_raw_binary_arith(
     context: MLIRLoweringContext,
     operation: ops.RawBinaryArithmeticOperation | ops.RawBinaryBitwiseOperation,
@@ -770,24 +701,10 @@ def _lower_raw_binary_arith(
         return _emit_mlir_operation(
             context, operation, name, (operation.lhs, operation.rhs)
         )
-    if operation.fn == "pow" and datatype.is_float(res_dtype):
-        assert operation.rounding_mode in (None, RoundingMode.APPROX)
-        assert not operation.flush_to_zero
-        return _emit_mlir_operation(
-            context,
-            operation,
-            "math.powf",
-            (operation.lhs, operation.rhs),
-            _math_fast_attributes(operation.rounding_mode == RoundingMode.APPROX),
-        )
-
-    if isinstance(operation, ops.RawBinaryArithmeticOperation) and (
-        operation.rounding_mode is not None or operation.flush_to_zero
-    ):
-        assert operation.fn in ("add", "sub")
-        return _lower_binary_arith_with_nvvm_modifiers(
-            context, operation, res_type
-        )
+    if isinstance(operation, ops.RawBinaryArithmeticOperation):
+        # Arithmetic modifiers must have been expanded by the shared rewrite.
+        assert operation.rounding_mode is None and not operation.flush_to_zero
+        assert not operation.saturate
 
     mlir_op = _get_mlir_op_for_op_and_dtype(operation.fn, res_dtype)
     if mlir_op is None:
@@ -807,27 +724,6 @@ def lower_raw_binary_arith(
     context: MLIRLoweringContext, operation: ops.RawBinaryArithmeticOperation
 ) -> Sequence[mlir.Value]:
     return _lower_raw_binary_arith(context, operation)
-
-
-@mlir_op_lowering
-def lower_raw_fpowi(
-    context: MLIRLoweringContext, operation: ops.RawFPowIOperation
-) -> Sequence[mlir.Value]:
-    exponent_type = operation.exponent.get_type()
-    i32_type = operation.exponent.ctx.typing_hooks.get_tensor_like_type(
-        datatype.int32, exponent_type.tensor_shape()
-    )
-    exponent = context.get_var(operation.exponent)
-    i32_mlir_type = ir_type_to_mlir_type(i32_type)
-    if exponent.type != i32_mlir_type:
-        exponent = mlir.arith.add_ExtSIOp(out_type=i32_mlir_type, in_=exponent)
-    return [mlir.add_operation(
-        name="math.fpowi",
-        result_type=ir_type_to_mlir_type(operation.result_var.get_type()),
-        operands=(context.get_var(operation.base), exponent),
-        attributes=(),
-        properties=(),
-    )]
 
 
 @mlir_op_lowering
@@ -1772,7 +1668,7 @@ def lower_math_unary(
         )
 
     fastmath_operations = {
-        "exp", "sin", "cos", "tan", "log", "log2", "sincos"
+        "exp", "sin", "cos", "tan", "log", "log2"
     }
     plain_operations = {
         "ceil",

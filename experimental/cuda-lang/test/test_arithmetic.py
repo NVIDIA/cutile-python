@@ -132,6 +132,63 @@ def test_arithmetic(dtype, operation):
     assert c[0] == numeric_dtype_category(cl_dtype).pytype(operation(10, 2))
 
 
+_BINARY_PROMOTION_CASES = [
+    (cl.int32, cl.float32, cl.float32),
+    (cl.int32, cl.float64, cl.float64),
+    (cl.float16, cl.float32, cl.float32),
+    (cl.float16, cl.float64, cl.float64),
+    (cl.float32, cl.float64, cl.float64),
+    (cl.float64, cl.float32, cl.float64),
+    (cl.bool_, cl.float32, cl.float32),
+    (cl.float32, cl.bool_, cl.float32),
+]
+
+
+@pytest.mark.parametrize("lhs_dtype,rhs_dtype,result_dtype", _BINARY_PROMOTION_CASES)
+def test_binary_arithmetic_promotion(lhs_dtype, rhs_dtype, result_dtype):
+    @cl.kernel
+    def kernel(lhs, rhs, output, operator_output):
+        i = cl.thread_index(0)
+        result = cl.add(lhs[i], rhs[i])
+        operator_result = lhs[i] + rhs[i]
+        cl.static_assert(result.dtype == result_dtype)
+        cl.static_assert(operator_result.dtype == result_dtype)
+        output[i] = result
+        operator_output[i] = operator_result
+
+    lhs = torch.tensor([0, 1.5, 2.25, -3], dtype=to_torch_dtype(lhs_dtype), device="cuda")
+    rhs = torch.tensor([1.25, 0, -0.5, 2], dtype=to_torch_dtype(rhs_dtype), device="cuda")
+    output = torch.empty(4, dtype=to_torch_dtype(result_dtype), device="cuda")
+    operator_output = torch.empty_like(output)
+    expected = lhs.to(output.dtype) + rhs.to(output.dtype)
+    cl.launch(torch.cuda.current_stream(), (1,), (4,), kernel, (lhs, rhs, output, operator_output))
+    torch.testing.assert_close(output, expected, rtol=0, atol=0)
+    torch.testing.assert_close(operator_output, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("lhs_dtype,rhs_dtype,result_dtype", _BINARY_PROMOTION_CASES)
+def test_binary_arithmetic_vector_promotion(lhs_dtype, rhs_dtype, result_dtype):
+    @cl.kernel
+    def kernel(lhs, rhs, output, operator_output):
+        x = lhs.pointer().load(count=4)
+        y = rhs.pointer().load(count=4)
+        result = cl.add(x, y)
+        operator_result = x + y
+        cl.static_assert(result.dtype == result_dtype)
+        cl.static_assert(operator_result.dtype == result_dtype)
+        output.pointer().store(result)
+        operator_output.pointer().store(operator_result)
+
+    lhs = torch.tensor([0, 1.5, 2.25, -3], dtype=to_torch_dtype(lhs_dtype), device="cuda")
+    rhs = torch.tensor([1.25, 0, -0.5, 2], dtype=to_torch_dtype(rhs_dtype), device="cuda")
+    output = torch.empty(4, dtype=to_torch_dtype(result_dtype), device="cuda")
+    operator_output = torch.empty_like(output)
+    expected = lhs.to(output.dtype) + rhs.to(output.dtype)
+    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (lhs, rhs, output, operator_output))
+    torch.testing.assert_close(output, expected, rtol=0, atol=0)
+    torch.testing.assert_close(operator_output, expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize(
     "operation",
     [operator.add, operator.sub, operator.mul, operator.truediv],
@@ -143,6 +200,8 @@ def test_arithmetic(dtype, operation):
         (cl.float32, cl.float32, cl.float32),
         (cl.float32, cl.float64, cl.float64),
         (cl.float64, cl.float32, cl.float64),
+        (cl.float32, cl.int32, cl.float32),
+        (cl.float64, cl.int32, cl.float64),
     ],
 )
 def test_arithmetic_vector_scalar(
@@ -167,6 +226,7 @@ def test_arithmetic_vector_scalar(
             v = arr.pointer().load(count=4)
             s = scalar_dtype(inp[0])
             result = operation(s, v)
+            cl.static_assert(result.dtype == result_dtype)
             out.pointer().store(result)
 
     scalar_torch_dtype = to_torch_dtype(scalar_dtype)

@@ -3,24 +3,19 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from test.util import compile_kernel
-from dataclasses import replace
 from fractions import Fraction
 import cuda.lang as cl
 import cuda.lang._datatype as datatype
 import builtins
-import itertools
 import math as host_math
 import operator
 import torch
 import pytest
 from cuda.lang import compile_simt
-from cuda.lang._compile import get_compute_capability
 from cuda.lang._stub import math as device_math
 from cuda.lang.compilation import KernelSignature
-from cuda.lang._exception import CompilerExecutionError, TypeCheckingError
+from cuda.lang._exception import TypeCheckingError
 from cuda.lang._fp_utils import isnormal
-from cuda.lang._target import TargetInfo
-from cuda.lang._passes.ir2mlir import pass_definition
 from .util import make_symbolic_tensor
 
 
@@ -190,373 +185,6 @@ def test_math_unary_float(dtype, device_op, host_op):
     assert out[0].item() == approx_float(expected, dtype)
 
 
-@pytest.mark.parametrize("approx", (False, True))
-def test_math_sincos_approx_fastmath(approx):
-    def kernel(inp, sin_out, cos_out):
-        sin, cos = device_math.sincos(inp[0], approx=approx)
-        sin_out[0] = sin
-        cos_out[0] = cos
-
-    inp = make_symbolic_tensor([1], datatype.float32)
-    sin_out = make_symbolic_tensor([1], datatype.float32)
-    cos_out = make_symbolic_tensor([1], datatype.float32)
-    approx_suffix = "_fast" if approx else ""
-    compile_kernel(
-        kernel,
-        signature=KernelSignature([inp, sin_out, cos_out]),
-        assert_in_nvvm=f"call void @__nv{approx_suffix}_sincosf(",
-    )
-
-
-@pytest.mark.parametrize("dtype", FLOAT_TYPES)
-@pytest.mark.parametrize("approx", (False, True))
-def test_math_sincos_values(dtype, approx):
-    @cl.kernel
-    def kernel(inp, sin_out, cos_out):
-        i = cl.thread_index(0)
-        sin, cos = cl.sincos(inp[i], approx=approx)
-        sin_out[i] = sin
-        cos_out[i] = cos
-
-    values = [-1.5, -0.0, 0.5, 1.5]
-    torch_dtype = datatype.to_torch_dtype(dtype)
-    inp = torch.tensor(values, dtype=torch_dtype, device="cuda:0")
-    sin_out = torch.empty_like(inp)
-    cos_out = torch.empty_like(inp)
-    cl.launch(torch.cuda.current_stream(), (1,), (len(values),), kernel, (inp, sin_out, cos_out))
-    for out, host_op in ((sin_out, host_math.sin), (cos_out, host_math.cos)):
-        expected = torch.tensor([host_op(value) for value in values], dtype=torch_dtype)
-        assert_close_float(out.cpu(), expected, dtype)
-
-
-@pytest.mark.parametrize("approx", (False, True))
-@pytest.mark.parametrize("vector", (False, True))
-def test_math_truediv_approx(approx, vector):
-    def kernel(lhs, rhs, out):
-        if vector:
-            lhs_value = lhs.pointer().load(count=2)
-            rhs_value = rhs.pointer().load(count=2)
-            value = device_math.truediv(lhs_value, rhs_value, approx=approx)
-            out.pointer().store(value)
-        else:
-            out[0] = device_math.truediv(lhs[0], rhs[0], approx=approx)
-
-    count = 2 if vector else 1
-    lhs = make_symbolic_tensor([count], datatype.float32)
-    rhs = make_symbolic_tensor([count], datatype.float32)
-    out = make_symbolic_tensor([count], datatype.float32)
-    if approx:
-        assert_in_nvvm = "call float @__nv_fast_fdividef("
-    elif vector:
-        assert_in_nvvm = "fdiv <2 x float>"
-    else:
-        assert_in_nvvm = "fdiv float"
-    compile_kernel(
-        kernel,
-        signature=KernelSignature([lhs, rhs, out]),
-        assert_in_nvvm=assert_in_nvvm,
-    )
-
-
-def _pow_test_values(dtype):
-    if datatype.is_integral(dtype):
-        return (2, 3, 4, 5)
-    return (1.25, 1.5, 1.75, 2.0)
-
-
-@pytest.mark.parametrize("use_operator", (False, True))
-@pytest.mark.parametrize("vector", (False, True))
-@pytest.mark.parametrize(
-    "lhs_dt, rhs_dt",
-    (
-        (cl.bool_, cl.bool_),
-        (cl.bool_, cl.int32),
-        (cl.int32, cl.bool_),
-        (cl.bool_, cl.float32),
-        (cl.float32, cl.bool_),
-    ),
-)
-def test_pow_bool_operands(lhs_dt, rhs_dt, vector, use_operator):
-    def kernel(lhs, rhs, out):
-        if vector:
-            x = lhs.pointer().load(count=2)
-            y = rhs.pointer().load(count=2)
-        else:
-            x = lhs[0]
-            y = rhs[0]
-        if use_operator:
-            result = x ** y
-        else:
-            result = cl.pow(x, y)
-        if vector:
-            out.pointer().store(result)
-        else:
-            out[0] = result
-
-    lhs = make_symbolic_tensor([2], lhs_dt)
-    rhs = make_symbolic_tensor([2], rhs_dt)
-    out = make_symbolic_tensor([2], cl.float32)
-    if datatype.is_float(lhs_dt) or datatype.is_float(rhs_dt):
-        # Like other arithmetic operations, pow promotes a bool operand to the other dtype
-        raises = None
-    elif lhs_dt == rhs_dt:
-        raises = pytest.raises(TypeCheckingError,
-                               match="Binary arithmetic is not supported for booleans")
-    else:
-        raises = pytest.raises(TypeCheckingError,
-                               match="Exponentiation of non-constant integers is not supported")
-    compile_kernel(
-        kernel,
-        signature=KernelSignature([lhs, rhs, out]),
-        raises=raises,
-    )
-
-
-@pytest.mark.parametrize(
-    "lhs_dt, rhs_dt, result_dt",
-    (
-        (cl.float16, cl.int32, cl.float16),
-        (cl.float32, cl.int32, cl.float32),
-        (cl.float64, cl.int32, cl.float64),
-        (cl.int32, cl.float32, cl.float32),
-        (cl.int32, cl.float64, cl.float64),
-        (cl.float16, cl.float16, cl.float16),
-        (cl.float32, cl.float32, cl.float32),
-        (cl.float64, cl.float64, cl.float64),
-        (cl.float16, cl.float32, cl.float32),
-        (cl.float16, cl.float64, cl.float64),
-        (cl.float32, cl.float64, cl.float64),
-        (cl.float64, cl.float32, cl.float64),
-    ),
-)
-@pytest.mark.parametrize("vector", (False, True))
-def test_pow(lhs_dt, rhs_dt, result_dt, vector):
-    @cl.kernel
-    def kernel(lhs, rhs, out, operator_out):
-        if vector:
-            lhs_v = lhs.pointer().load(count=4)
-            rhs_v = rhs.pointer().load(count=4)
-            v = device_math.pow(lhs_v, rhs_v)
-            operator_v = lhs_v**rhs_v
-            for i in range(4):
-                out[i] = out.dtype(v[i])
-                operator_out[i] = operator_out.dtype(operator_v[i])
-        else:
-            out[0] = out.dtype(device_math.pow(lhs[0], rhs[0]))
-            operator_out[0] = operator_out.dtype(lhs[0] ** rhs[0])
-
-    lhs_torch_dt = datatype.to_torch_dtype(lhs_dt)
-    rhs_torch_dt = datatype.to_torch_dtype(rhs_dt)
-    result_torch_dt = datatype.to_torch_dtype(result_dt)
-    count = 4 if vector else 1
-    lhs = torch.tensor(_pow_test_values(lhs_dt)[:count], dtype=lhs_torch_dt).cuda(0)
-    rhs = torch.tensor(_pow_test_values(rhs_dt)[:count], dtype=rhs_torch_dt).cuda(0)
-    out = torch.zeros(count, dtype=result_torch_dt).cuda(0)
-    operator_out = torch.zeros(count, dtype=result_torch_dt).cuda(0)
-
-    cl.launch(
-        torch.cuda.current_stream(),
-        (1,),
-        (1,),
-        kernel,
-        (lhs, rhs, out, operator_out),
-    )
-
-    lhs_values = lhs.cpu().tolist()
-    rhs_values = rhs.cpu().tolist()
-    expected_values = [x**y for x, y in zip(lhs_values, rhs_values, strict=True)]
-    expected = torch.tensor(expected_values, dtype=result_torch_dt)
-    assert_close_float(out.cpu(), expected, result_dt)
-    assert_close_float(operator_out.cpu(), expected, result_dt)
-
-
-def _powi_inputs(dtype, exponent_dtype):
-    bases = [-2.0, -2.0, 0.5, 1.25]
-    if exponent_dtype == cl.bool_:
-        exponents = [True, False, True, False]
-    else:
-        exponents = [-3, 4, -2, 0] if datatype.is_signed(exponent_dtype) else [3, 4, 2, 0]
-    return (torch.tensor(bases, dtype=datatype.to_torch_dtype(dtype), device="cuda:0"),
-            torch.tensor(exponents, dtype=datatype.to_torch_dtype(exponent_dtype), device="cuda:0"))
-
-
-@pytest.mark.parametrize("dtype", FLOAT_TYPES)
-@pytest.mark.parametrize("exponent_dtype", (cl.bool_, cl.int8, cl.int16, cl.int32,
-                                            cl.uint8, cl.uint16))
-def test_powi_integer_exponents(dtype, exponent_dtype):
-    @cl.kernel
-    def kernel(base, exponent, out):
-        i = cl.thread_index(0)
-        out[i] = cl.pow(base[i], exponent[i])
-
-    base, exponent = _powi_inputs(dtype, exponent_dtype)
-    out = torch.empty_like(base)
-    cl.launch(torch.cuda.current_stream(), (1,), (base.numel(),), kernel, (base, exponent, out))
-    pairs = zip(base.cpu().tolist(), exponent.cpu().tolist(), strict=True)
-    expected = torch.tensor([x ** y for x, y in pairs], dtype=out.dtype)
-    assert_close_float(out.cpu(), expected, dtype)
-
-
-@pytest.mark.parametrize("dtype,exponent_dtype", (
-    (cl.float16, cl.int32), (cl.bfloat16, cl.int32),
-    (cl.float32, cl.bool_), (cl.float32, cl.int8), (cl.float64, cl.int16),
-    (cl.float32, cl.uint8), (cl.float64, cl.uint16),
-))
-def test_powi_vector_matches_scalar(dtype, exponent_dtype):
-    # Cover both libdevice signatures, half conversions, and exponent conversion categories.
-    base, exponent = _powi_inputs(dtype, exponent_dtype)
-    if exponent_dtype in (cl.uint8, cl.uint16):
-        high = 1 << (exponent_dtype.bitwidth - 1)
-        base = torch.tensor([1.0, 0.5, 0.5, 1.0], dtype=base.dtype, device="cuda:0")
-        exponent = torch.tensor([0, 1, high, 2 * high - 1], dtype=exponent.dtype, device="cuda:0")
-    _assert_binary_vector_matches_scalar(cl.pow, base, exponent)
-
-
-@pytest.mark.parametrize("exponent_dtype,values", (
-    (cl.uint8, [128, 255]),
-    (cl.uint16, [32768, 65535]),
-))
-def test_powi_unsigned_exponents_keep_high_bit(exponent_dtype, values):
-    @cl.kernel
-    def kernel(base, exponent, out):
-        i = cl.thread_index(0)
-        out[i] = cl.pow(base[i], exponent[i])
-
-    base = torch.full((2,), 0.5, dtype=torch.float64, device="cuda")
-    exponent = torch.tensor(values, dtype=datatype.to_torch_dtype(exponent_dtype), device="cuda")
-    out = torch.empty_like(base)
-    cl.launch(torch.cuda.current_stream(), (1,), (2,), kernel, (base, exponent, out))
-    assert out.cpu().tolist() == [0.5**value for value in values]
-
-
-@pytest.mark.parametrize("dtype", (cl.int32, cl.uint32))
-@pytest.mark.parametrize("vector", (False, True))
-@pytest.mark.parametrize("use_operator", (False, True))
-def test_pow_integers(dtype, vector, use_operator):
-    def pow(x, y):
-        return x ** y if use_operator else device_math.pow(x, y)
-
-    def kernel(lhs, rhs, out):
-        if vector:
-            out.pointer().store(pow(lhs.pointer().load(count=2), rhs.pointer().load(count=2)))
-        else:
-            out[0] = pow(lhs[0], rhs[0])
-
-    arr = make_symbolic_tensor([2], dtype)
-    compile_kernel(
-        kernel,
-        signature=KernelSignature([arr, arr, arr]),
-        raises=pytest.raises(TypeCheckingError,
-                             match="Exponentiation of non-constant integers is not supported"),
-    )
-
-
-@pytest.mark.parametrize(
-    "lhs_dt,rhs_dt,result_dt,vector_side",
-    (
-        (cl.float32, cl.int32, cl.float32, "lhs"),
-        (cl.float64, cl.int32, cl.float64, "lhs"),
-        (cl.int32, cl.float32, cl.float32, "rhs"),
-        (cl.int32, cl.float64, cl.float64, "rhs"),
-    ),
-)
-def test_pow_scalar_vector_broadcast(lhs_dt, rhs_dt, result_dt, vector_side):
-    lhs_vector = vector_side == "lhs"
-
-    @cl.kernel
-    def kernel(lhs, rhs, out, operator_out):
-        if lhs_vector:
-            lhs_value = lhs.pointer().load(count=4)
-            rhs_value = rhs[0]
-        else:
-            lhs_value = lhs[0]
-            rhs_value = rhs.pointer().load(count=4)
-        out.pointer().store(device_math.pow(lhs_value, rhs_value))
-        operator_out.pointer().store(lhs_value**rhs_value)
-
-    lhs_count = 4 if lhs_vector else 1
-    rhs_count = 1 if lhs_vector else 4
-    lhs_torch_dt = datatype.to_torch_dtype(lhs_dt)
-    rhs_torch_dt = datatype.to_torch_dtype(rhs_dt)
-    result_torch_dt = datatype.to_torch_dtype(result_dt)
-    lhs = torch.tensor(_pow_test_values(lhs_dt)[:lhs_count], dtype=lhs_torch_dt).cuda(0)
-    rhs = torch.tensor(_pow_test_values(rhs_dt)[:rhs_count], dtype=rhs_torch_dt).cuda(0)
-    out = torch.zeros(4, dtype=result_torch_dt).cuda(0)
-    operator_out = torch.zeros(4, dtype=result_torch_dt).cuda(0)
-
-    cl.launch(
-        torch.cuda.current_stream(),
-        (1,),
-        (1,),
-        kernel,
-        (lhs, rhs, out, operator_out),
-    )
-
-    lhs_values = lhs.cpu().tolist()
-    rhs_values = rhs.cpu().tolist()
-    if lhs_vector:
-        expected_values = [value ** rhs_values[0] for value in lhs_values]
-    else:
-        expected_values = [lhs_values[0] ** value for value in rhs_values]
-    expected = torch.tensor(expected_values, dtype=result_torch_dt)
-    assert_close_float(out.cpu(), expected, result_dt)
-    assert_close_float(operator_out.cpu(), expected, result_dt)
-
-
-@pytest.mark.parametrize(
-    "lhs_dt, rhs_dt, op_name, libdevice_name_template",
-    (
-        # Floating-point exponent without promotion.
-        (datatype.float32, datatype.float32, "math.powf", "__nv{approx}_powf"),
-        (datatype.float64, datatype.float64, "math.powf", "__nv_pow"),
-        # Integer exponent without promotion.
-        (datatype.float32, datatype.int32, "math.fpowi", "__nv_powif"),
-        (datatype.float64, datatype.int32, "math.fpowi", "__nv_powi"),
-        # Narrow integer exponent widened to i32 during lowering.
-        (datatype.float64, datatype.int8, "math.fpowi", "__nv_powi"),
-        (datatype.float64, datatype.int16, "math.fpowi", "__nv_powi"),
-        # Integer exponent that may not fit in i32 is cast to float.
-        (datatype.float64, datatype.int64, "math.powf", "__nv_pow"),
-        # promote floats to same type
-        (datatype.float32, datatype.float64, "math.powf", "__nv_pow"),
-        (datatype.float64, datatype.float32, "math.powf", "__nv_pow"),
-        # half precision promotion
-        (datatype.float16, datatype.float16, "math.powf", "__nv_powf"),
-    ),
-)
-@pytest.mark.parametrize("approx", (False, True))
-def test_pow_math_dialect(
-    lhs_dt, rhs_dt, op_name, libdevice_name_template, approx
-):
-    def kernel(lhs, rhs, out):
-        out[0] = out.dtype(device_math.pow(lhs[0], rhs[0], approx=approx))
-
-    lhs = make_symbolic_tensor([1], lhs_dt)
-    rhs = make_symbolic_tensor([1], rhs_dt)
-    out = make_symbolic_tensor([1], lhs_dt)
-    approx_suffix = "_fast" if approx else ""
-    libdevice_name = libdevice_name_template.format(approx=approx_suffix)
-    return_type = (
-        "double" if libdevice_name in ("__nv_pow", "__nv_powi") else "float"
-    )
-    # approx is only supported for float32, and has no effect for integer exponents
-    float32_only = (datatype.float32, datatype.float32)
-    if approx and datatype.is_float(rhs_dt) and (lhs_dt, rhs_dt) != float32_only:
-        compile_kernel(
-            kernel,
-            signature=KernelSignature([lhs, rhs, out]),
-            raises=pytest.raises(
-                TypeCheckingError, match=r"pow\(approx=True\) is only supported for float32"
-            ),
-        )
-    else:
-        compile_kernel(
-            kernel,
-            signature=KernelSignature([lhs, rhs, out]),
-            assert_in_nvvm=f"call {return_type} @{libdevice_name}(",
-        )
-
-
 def test_math_vector_splat():
     vector_dtype = cl.float32
     scalar_dtype = cl.float64
@@ -633,32 +261,6 @@ def test_math_binary_float_promotion():
     assert out[0].item() == approx_float(expected, dt2)
 
 
-@pytest.mark.parametrize("vector", (False, True))
-def test_math_fma_ir(vector):
-    def kernel(x, y, z, out):
-        if vector:
-            xv = x.pointer().load(count=2)
-            yv = y.pointer().load(count=2)
-            zv = z.pointer().load(count=2)
-            out.pointer().store(cl.fma(xv, yv, zv))
-        else:
-            out[0] = cl.fma(x[0], y[0], z[0])
-
-    count = 2 if vector else 1
-    x = make_symbolic_tensor([count], cl.float16)
-    y = make_symbolic_tensor([count], cl.float32)
-    z = make_symbolic_tensor([count], cl.float64)
-    out = make_symbolic_tensor([count], cl.float64)
-    compile_kernel(
-        kernel,
-        signature=KernelSignature([x, y, z, out]),
-        filecheck_nvvm=(
-            f"CHECK-COUNT-{count}: call double @llvm.nvvm.fma.rn.d("
-        ),
-        filecheck_ptx=f"CHECK-COUNT-{count}: fma.rn.f64",
-    )
-
-
 @pytest.mark.parametrize("dtype", FLOAT_TYPES)
 @pytest.mark.parametrize("vector", (False, 2, 3, 4))
 def test_math_fma(dtype, vector):
@@ -721,226 +323,6 @@ _ROUNDING_MODES = (
     cl.RoundingMode.RP,
     cl.RoundingMode.RZ,
 )
-_FMA_SATURATION_MODES = (
-    cl.SaturationMode.NONE,
-    cl.SaturationMode.SATFINITE,
-    cl.SaturationMode.SAT,
-)
-_FMA_DATA_TYPE_CASES = tuple(
-    itertools.product(
-        (cl.float16, cl.bfloat16, cl.float32, cl.float64),
-        (False, True),
-    )
-)
-
-
-def _fma_supported_options(dtype):
-    if dtype == cl.float16:
-        yield from itertools.product(
-            (cl.RoundingMode.RN,),
-            (cl.SaturationMode.NONE, cl.SaturationMode.SAT),
-            (False, True),
-            (False,),
-            (False,),
-        )
-        yield from itertools.product(
-            (cl.RoundingMode.RN,),
-            (cl.SaturationMode.NONE,),
-            (False, True),
-            (True,),
-            (False,),
-        )
-        yield from itertools.product(
-            (cl.RoundingMode.RN,),
-            (cl.SaturationMode.NONE,),
-            (False,),
-            (False, True),
-            (True,),
-        )
-    elif dtype == cl.bfloat16:
-        yield from itertools.product(
-            (cl.RoundingMode.RN,),
-            (cl.SaturationMode.NONE,),
-            (False,),
-            (False, True),
-            (False, True),
-        )
-    elif dtype == cl.float32:
-        yield from itertools.product(
-            _ROUNDING_MODES,
-            (cl.SaturationMode.NONE, cl.SaturationMode.SAT),
-            (False, True),
-            (False,),
-            (False,),
-        )
-    elif dtype == cl.float64:
-        yield from itertools.product(
-            _ROUNDING_MODES,
-            (cl.SaturationMode.NONE,),
-            (False,),
-            (False,),
-            (False,),
-        )
-
-
-def _fma_supported_cases():
-    for dtype, vector in _FMA_DATA_TYPE_CASES:
-        for options in _fma_supported_options(dtype):
-            yield dtype, vector, *options
-
-
-def _fma_all_options():
-    yield from itertools.product(
-        _ROUNDING_MODES,
-        _FMA_SATURATION_MODES,
-        (False, True),
-        (False, True),
-        (False, True),
-    )
-
-
-def _fma_unsupported_cases():
-    for dtype, vector in _FMA_DATA_TYPE_CASES:
-        supported = set(_fma_supported_options(dtype))
-        for options in _fma_all_options():
-            if options not in supported:
-                yield dtype, vector, *options
-
-
-def _fma_ptx_type(dtype, vector, saturation_mode):
-    ptx_type = dtype.name.replace("float", "f")
-    packed_f32x2 = (
-        dtype == cl.float32
-        and saturation_mode == cl.SaturationMode.NONE
-        and get_compute_capability() >= (10, 0)
-    )
-    if vector and (dtype in (cl.float16, cl.bfloat16) or packed_f32x2):
-        ptx_type += "x2"
-    return ptx_type
-
-
-def _compile_math_fma_mode(
-    dtype,
-    vector,
-    rounding_mode,
-    saturation_mode,
-    flush_to_zero,
-    relu,
-    oob,
-    *,
-    assert_in_ptx=None,
-    raises=None,
-):
-    def kernel(values, out):
-        if vector:
-            value = values.pointer().load(count=2)
-            value = cl.fma(
-                value,
-                value,
-                value,
-                rounding_mode=rounding_mode,
-                saturation_mode=saturation_mode,
-                flush_to_zero=flush_to_zero,
-                relu=relu,
-                oob=oob,
-            )
-            out.pointer().store(value)
-        else:
-            value = values[0]
-            out[0] = cl.fma(
-                value,
-                value,
-                value,
-                rounding_mode=rounding_mode,
-                saturation_mode=saturation_mode,
-                flush_to_zero=flush_to_zero,
-                relu=relu,
-                oob=oob,
-            )
-
-    count = 2 if vector else 1
-    values = make_symbolic_tensor([count], dtype)
-    out = make_symbolic_tensor([count], dtype)
-    compile_kernel(
-        kernel,
-        signature=KernelSignature([values, out]),
-        assert_in_ptx=assert_in_ptx,
-        raises=raises,
-    )
-
-
-@pytest.mark.parametrize(
-    (
-        "dtype,vector,rounding_mode,saturation_mode,flush_to_zero,relu,oob"
-    ),
-    _fma_supported_cases(),
-)
-def test_math_fma_modes(
-    dtype,
-    vector,
-    rounding_mode,
-    saturation_mode,
-    flush_to_zero,
-    relu,
-    oob,
-):
-    if oob and get_compute_capability() < (9, 0):
-        pytest.skip("OOB FMA requires Hopper or newer")
-
-    ptx_modifiers = [rounding_mode.name.lower()]
-    if flush_to_zero:
-        ptx_modifiers.append("ftz")
-    if saturation_mode == cl.SaturationMode.SAT:
-        ptx_modifiers.append("sat")
-    if oob:
-        ptx_modifiers.append("oob")
-    if relu:
-        ptx_modifiers.append("relu")
-    ptx_type = _fma_ptx_type(dtype, vector, saturation_mode)
-    ptx_instruction = f"fma.{'.'.join(ptx_modifiers)}.{ptx_type}"
-
-    _compile_math_fma_mode(
-        dtype,
-        vector,
-        rounding_mode,
-        saturation_mode,
-        flush_to_zero,
-        relu,
-        oob,
-        assert_in_ptx=ptx_instruction,
-    )
-
-
-@pytest.mark.parametrize(
-    (
-        "dtype,vector,rounding_mode,saturation_mode,flush_to_zero,relu,oob"
-    ),
-    _fma_unsupported_cases(),
-)
-def test_math_fma_unsupported_modes(
-    dtype,
-    vector,
-    rounding_mode,
-    saturation_mode,
-    flush_to_zero,
-    relu,
-    oob,
-):
-    exception = (
-        TypeCheckingError
-        if saturation_mode == cl.SaturationMode.SATFINITE
-        else CompilerExecutionError
-    )
-    _compile_math_fma_mode(
-        dtype,
-        vector,
-        rounding_mode,
-        saturation_mode,
-        flush_to_zero,
-        relu,
-        oob,
-        raises=pytest.raises(exception),
-    )
 
 
 @pytest.mark.parametrize("device_op,python_op,dtype", OPERATOR_ALIAS_BINARY_OPS)
@@ -1619,7 +1001,6 @@ def test_fma_f32x2_target_lowering(vector_length):
 
     compile_kernel(
         kernel,
-        filecheck_mlir="CHECK-COUNT-1: nvvm.fma.packed.f32x2",
         filecheck_nvvm="CHECK-COUNT-1: llvm.nvvm.fma.packed.f32x2",
         filecheck_ptx=(
             f"CHECK-COUNT-{vector_length // 2}: fma.rn.f32x2"
@@ -1629,10 +1010,6 @@ def test_fma_f32x2_target_lowering(vector_length):
     )
     compile_kernel(
         kernel,
-        filecheck_mlir=f"""
-            CHECK-COUNT-{max(1, vector_length // 2)}: nvvm.fma
-            CHECK-NOT: nvvm.fma.packed.f32x2
-        """,
         filecheck_nvvm=(
             f"CHECK-COUNT-{vector_length}: llvm.nvvm.fma.rn.f"
         ),
@@ -1669,7 +1046,7 @@ def test_add_f32x2_target_lowering(vector_length):
     "op_name,device_op",
     (("add", cl.add), ("sub", cl.sub)),
 )
-@pytest.mark.parametrize("rounding_mode", (*_ROUNDING_MODES, None))
+@pytest.mark.parametrize("rounding_mode", _ROUNDING_MODES)
 @pytest.mark.parametrize("flush_to_zero", (False, True))
 def test_arith_f32x2_modes(op_name, device_op, rounding_mode, flush_to_zero):
     def kernel():
@@ -1683,35 +1060,20 @@ def test_arith_f32x2_modes(op_name, device_op, rounding_mode, flush_to_zero):
             flush_to_zero=flush_to_zero,
         ))
 
-    rnd = "rn" if rounding_mode is None else rounding_mode.name.lower()
+    rnd = rounding_mode.name.lower()
     ftz = ".ftz" if flush_to_zero else ""
-    explicit_packed = rounding_mode is not None or flush_to_zero
-    if explicit_packed:
-        filecheck_mlir = f"CHECK-COUNT-1: nvvm.{op_name}.packed.f32x2"
-        filecheck_nvvm = (
-            f"CHECK-COUNT-1: llvm.nvvm.{op_name}{ftz}.packed.f32x2"
-        )
-        filecheck_ptx = f"CHECK-COUNT-1: {op_name}.{rnd}{ftz}.f32x2"
-    else:
-        filecheck_mlir = f"""
-            CHECK: arith.{op_name}f
-        """
-        filecheck_nvvm = None
-        filecheck_ptx = f"CHECK-COUNT-1: {op_name}.f32x2"
     compile_kernel(
         kernel,
-        filecheck_mlir=filecheck_mlir,
-        filecheck_nvvm=filecheck_nvvm,
-        filecheck_ptx=filecheck_ptx,
+        filecheck_nvvm=f"CHECK-COUNT-1: llvm.nvvm.{op_name}{ftz}.packed.f32x2",
+        filecheck_ptx=f"CHECK-COUNT-1: {op_name}.{rnd}{ftz}.f32x2",
         gpu_name="sm_100a",
         arch="compute_100a",
     )
 
 
-# TODO: Add cl.mul coverage when its API supports rounding_mode and flush_to_zero.
-@pytest.mark.parametrize("op_name,device_op", (("add", cl.add), ("sub", cl.sub)))
-@pytest.mark.parametrize("rounding_mode,flush_to_zero",
-                         (*itertools.product(_ROUNDING_MODES, (False, True)), (None, True)))
+@pytest.mark.parametrize("op_name,device_op", (("add", cl.add), ("sub", cl.sub), ("mul", cl.mul)))
+@pytest.mark.parametrize("rounding_mode", _ROUNDING_MODES)
+@pytest.mark.parametrize("flush_to_zero", (False, True))
 def test_arith_f32x2_direct_nvvm_modes(op_name, device_op, rounding_mode, flush_to_zero):
     _check_arith_f32x2_direct_nvvm(
         op_name, device_op, rounding_mode, flush_to_zero,
@@ -1719,7 +1081,7 @@ def test_arith_f32x2_direct_nvvm_modes(op_name, device_op, rounding_mode, flush_
     )
 
 
-@pytest.mark.parametrize("op_name,device_op", (("add", cl.add), ("sub", cl.sub)))
+@pytest.mark.parametrize("op_name,device_op", (("add", cl.add), ("sub", cl.sub), ("mul", cl.mul)))
 @pytest.mark.parametrize("arch,vector_length", (
     ("compute_100a", 3), ("compute_100a", 4), ("compute_100a", 6),
     ("compute_90", 2), ("compute_90", 3),
@@ -1758,7 +1120,7 @@ def _check_arith_f32x2_direct_nvvm(
 
 
 @pytest.mark.parametrize("device_op, host_op", ((cl.add, operator.add), (cl.sub, operator.sub)))
-@pytest.mark.parametrize("rounding_mode", (*_ROUNDING_MODES, None))
+@pytest.mark.parametrize("rounding_mode", _ROUNDING_MODES)
 @pytest.mark.parametrize("dtype", (cl.float32, cl.float64))
 def test_arithmetic_rounding_values(device_op, host_op, rounding_mode, dtype):
     @cl.kernel
@@ -1811,7 +1173,7 @@ def test_arithmetic_flush_subnormals(device_op, rhs_sign, flush_to_zero):
 
 
 @pytest.mark.parametrize("device_op, rhs_sign", ((cl.add, -1.0), (cl.sub, 1.0)))
-@pytest.mark.parametrize("rounding_mode", (*_ROUNDING_MODES, None))
+@pytest.mark.parametrize("rounding_mode", _ROUNDING_MODES)
 @pytest.mark.parametrize("flush_to_zero", (False, True))
 def test_arithmetic_vector_modifiers(device_op, rhs_sign, rounding_mode, flush_to_zero):
     # Packed FP32 uses different intrinsics, so test every modifier combination here.
@@ -1851,55 +1213,11 @@ def test_arith_f32_scalar_modes(
 
     rnd = rounding_mode.name.lower()
     ftz = ".ftz" if flush_to_zero else ""
+    # The shared rewrite represents subtraction as an exact negation and add.
+    ptx_op = "{{(add|sub)}}" if op_name == "sub" else op_name
     compile_kernel(
         kernel,
-        assert_in_mlir=f"nvvm.{op_name}f",
-        filecheck_ptx=f"CHECK-COUNT-1: {op_name}.{rnd}{ftz}.f32",
-        gpu_name="sm_100a",
-        arch="compute_100a",
-    )
-
-
-@pytest.mark.parametrize(
-    "op_name,device_op",
-    (("add", cl.add), ("sub", cl.sub)),
-)
-@pytest.mark.parametrize("rounding_mode", _ROUNDING_MODES)
-@pytest.mark.parametrize("flush_to_zero", (False, True))
-def test_arith_f32x2_nvvm_toolchain_packing(
-    monkeypatch, op_name, device_op, rounding_mode, flush_to_zero
-):
-    original_lowering = pass_definition._lower_binary_arith_with_nvvm_modifiers
-
-    def lower_without_packed_f32x2(context, operation, res_type):
-        return original_lowering(
-            replace(context, target_info=TargetInfo(9, 0)), operation, res_type
-        )
-
-    monkeypatch.setattr(
-        pass_definition, "_lower_binary_arith_with_nvvm_modifiers", lower_without_packed_f32x2
-    )
-
-    def kernel():
-        values = cl.shared_array(2, cl.float32)
-        ptr = values.pointer()
-        value = ptr.load(count=2)
-        ptr.store(device_op(
-            value,
-            value,
-            rounding_mode=rounding_mode,
-            flush_to_zero=flush_to_zero,
-        ))
-
-    rnd = rounding_mode.name.lower()
-    ftz = ".ftz" if flush_to_zero else ""
-    # If this starts emitting packed PTX, remove the special packed f32x2
-    # target lowering and rely on the toolchain to pack nvvm.addf/subf.
-    compile_kernel(
-        kernel,
-        assert_in_mlir=f"nvvm.{op_name}f",
-        assert_not_in_ptx="f32x2",
-        filecheck_ptx=f"CHECK-COUNT-2: {op_name}.{rnd}{ftz}.f32",
+        filecheck_ptx=f"CHECK-COUNT-1: {ptx_op}.{rnd}{ftz}.f32",
         gpu_name="sm_100a",
         arch="compute_100a",
     )
@@ -1916,10 +1234,9 @@ def test_add_f32x2_odd_vector_fallback():
 
     compile_kernel(
         kernel,
-        filecheck_mlir="""
-            CHECK: arith.addf
-            CHECK-NOT: nvvm.add.packed.f32x2
-        """,
+        filecheck_nvvm="CHECK-COUNT-3: llvm.nvvm.add.rn.f",
+        filecheck_ptx="CHECK-COUNT-3: add.rn.f32",
+        assert_not_in_ptx="f32x2",
         gpu_name="sm_100a",
         arch="compute_100a",
     )
@@ -1941,13 +1258,8 @@ def test_fma_long_vector_pair_lowering(dtype, ptx_type, vector_length):
         ptr.store(cl.fma(value, value, value))
 
     pair_count = vector_length // 2
-    operation_count = pair_count + vector_length % 2
     compile_kernel(
         kernel,
-        filecheck_mlir=f"""
-            CHECK-COUNT-{operation_count}: nvvm.fma
-            CHECK-NOT: nvvm.fma.packed.f32x2
-        """,
         filecheck_nvvm=(
             f"CHECK-COUNT-{pair_count}: llvm.nvvm.fma.rn.{ptx_type}x2"
         ),
@@ -1970,10 +1282,6 @@ def test_fma_f32x2_odd_vector_fallback():
 
     compile_kernel(
         kernel,
-        filecheck_mlir="""
-            CHECK-COUNT-2: nvvm.fma
-            CHECK-NOT: nvvm.fma.packed.f32x2
-        """,
         filecheck_nvvm="CHECK-COUNT-3: llvm.nvvm.fma.rn.f",
         filecheck_ptx="CHECK-COUNT-3: fma.rn.f32",
         gpu_name="sm_100a",

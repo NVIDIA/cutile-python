@@ -131,6 +131,9 @@ class MathUnaryOperation(Operation, opcode="math_unary"):
         )
         from cuda.lang._passes.ir2llvm import libdevice_math
 
+        if self.fn == "sincos":
+            from cuda.lang._ir.math_lowering import rewrite_sincos
+            return rewrite_sincos(self)
         if self.fn not in ("exp", "exp2", "log", "log2", "sqrt", "reciprocal", "rsqrt",
                            "sin", "cos", "tan", "sinh", "cosh", "tanh"):
             return NotImplemented
@@ -154,7 +157,7 @@ class MathUnaryOperation(Operation, opcode="math_unary"):
         from cuda.lang._passes.ir2llvm import DIRECTLY_SUPPORTED_FLOATS
         from cuda.lang._stub import llvm
         from cuda.lang._llvm_bitcode import FPClass
-        from cuda.lang._passes.ir2llvm import libdevice_math, libdevice_sincos
+        from cuda.lang._passes.ir2llvm import libdevice_math
 
         if self.flush_to_zero:
             return NotImplemented
@@ -176,8 +179,6 @@ class MathUnaryOperation(Operation, opcode="math_unary"):
                 return call_intrinsic(llvm.abs, x, loosely_typed_const(False))
             case "abs" if is_float(input_dtype):
                 return libdevice_math("fabs", input_dtype, x)
-            case "sincos":
-                return libdevice_sincos(x, input_dtype, fast=self.fast)
 
         return NotImplemented
 
@@ -503,6 +504,14 @@ class FmaOperation(Operation, opcode="fma"):
     flush_to_zero: bool = attribute()
     relu: bool = attribute()
     oob: bool = attribute()
+
+    @override
+    def rewrite_for_all_backends(self):
+        from cuda.lang._ir.math_lowering import MathFmaLowering
+
+        return MathFmaLowering(self.x, self.y, self.z, self.rounding_mode,
+                               self.flush_to_zero, self.saturation_mode,
+                               self.relu, self.oob).rewrite()
 
 
 @dataclass(eq=False)

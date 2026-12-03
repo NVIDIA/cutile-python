@@ -214,7 +214,7 @@ def test_sqrt_reciprocal_rsqrt_ftz(operation, dtype, reference, rtol):
     (cl.rsqrt_fast, cl.float64, False,
      "rsqrt_fast with float64 operands requires flush_to_zero=True"),
     *[(operation, dtype, True,
-       f"{operation.__name__} flush_to_zero=True is supported only for float32 operands")
+       f"{operation.__name__} with {dtype} operands requires flush_to_zero=False; got True.")
       for operation in (cl.sqrt_fast, cl.reciprocal_fast, cl.rsqrt_fast)
       for dtype in (cl.float16, cl.bfloat16)],
 ])

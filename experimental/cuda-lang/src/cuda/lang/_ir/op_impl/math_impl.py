@@ -20,13 +20,11 @@ from cuda.lang._ir.type import (
 )
 from cuda.lang._ir.op_defs import (
     RawLLVMIntrinsic,
-    ForeignFunction,
     FmaOperation,
     MathUnaryOperation,
 )
 from cuda.lang._ir.type_checking_helpers import (
     common_type,
-    require_scalar_type,
     require_scalar_or_vector_float_type,
     require_scalar_or_vector_type,
 )
@@ -34,7 +32,6 @@ from cuda.tile._datatype import is_float, is_integral
 from cuda.tile._stub import cdiv
 from cuda.tile._ir.arithmetic_ops import (
     UNARY_INT_FLOAT,
-    astype,
     binary_arithmetic_tensorlike,
     binary_arithmetic_tensorlike_raw,
     binary_bitwise_tensorlike,
@@ -50,7 +47,7 @@ from cuda.tile._ir.op_impl import (
     ImplRegistry,
     require_constant_bool,
     require_constant_enum,
-    require_optional_constant_enum,
+    require_constant_str,
 )
 from cuda.lang._enums import RoundingMode, SaturationMode
 from ..._stub import math as cl_math
@@ -65,7 +62,6 @@ def math_impl_registry() -> ImplRegistry:
 
 
 @impl(cdiv, fixed_args=["cdiv"])
-@impl(cl_math.mul, fixed_args=["mul"])
 @impl(cl_math.floordiv, fixed_args=["floordiv"])
 def math_binary_arithmetic_impl(fn: str, x: Var, y: Var):
     require_scalar_or_vector_type(x)
@@ -82,25 +78,59 @@ def math_binary_wrapping_arithmetic_impl(fn: str, x: Var, y: Var):
     return binary_wrapping_arithmetic_tensorlike(fn, x, y)
 
 
+def _check_arithmetic_options(fn, dtype, mode, ftz, saturation, *, relu=False, oob=False):
+    if saturation not in (SaturationMode.NONE, SaturationMode.SAT):
+        raise TypeCheckingError(
+            f"{fn} does not support saturation_mode={saturation.name}; use NONE or SAT."
+        )
+    if not is_float(dtype):
+        if mode != RoundingMode.RN or ftz or saturation != SaturationMode.NONE:
+            raise TypeCheckingError(
+                f"{fn} with integer operands requires rounding_mode=RN, "
+                "flush_to_zero=False, and saturation_mode=NONE"
+            )
+        return
+    if not datatype.is_unrestricted_float(dtype):
+        raise TypeCheckingError(f"{fn} requires float16, bfloat16, float32, or float64 operands")
+    if (dtype in (datatype.bfloat16, datatype.float64)
+            and (ftz or saturation != SaturationMode.NONE)):
+        raise TypeCheckingError(
+            f"{fn} with {dtype} operands requires flush_to_zero=False and saturation_mode=NONE"
+        )
+    if dtype in (datatype.float16, datatype.bfloat16) and mode != RoundingMode.RN:
+        if ftz or saturation != SaturationMode.NONE or relu or oob:
+            raise TypeCheckingError(
+                f"{fn} directed half rounding requires flush_to_zero=False, "
+                "saturation_mode=NONE, relu=False, and oob=False"
+            )
+    if relu or oob:
+        if dtype not in (datatype.float16, datatype.bfloat16):
+            raise TypeCheckingError("fma relu/oob require float16 or bfloat16 operands")
+        if saturation != SaturationMode.NONE:
+            raise TypeCheckingError("fma SAT cannot be combined with relu or oob")
+        if oob and ftz:
+            raise TypeCheckingError("fma oob=True requires flush_to_zero=False")
+
+
 @impl(cl_math.add, fixed_args=["add"])
 @impl(cl_math.sub, fixed_args=["sub"])
+@impl(cl_math.mul, fixed_args=["mul"])
 def math_binary_arithmetic_with_options_impl(
-    fn: str,
-    x: Var,
-    y: Var,
-    rounding_mode: Var,
-    flush_to_zero: Var,
+    fn: str, x: Var, y: Var, rounding_mode: Var, flush_to_zero: Var, saturation_mode: Var,
 ):
-    rounding_mode = require_optional_constant_enum(rounding_mode, RoundingMode)
-    flush_to_zero = require_constant_bool(flush_to_zero)
+    mode = require_constant_enum(rounding_mode, RoundingMode)
+    ftz = require_constant_bool(flush_to_zero)
+    saturation = require_constant_enum(saturation_mode, SaturationMode)
     require_scalar_or_vector_type(x)
     require_scalar_or_vector_type(y)
+    ty = common_type(x, y)
+    dtype = ty.tensor_dtype()
+    _check_arithmetic_options(fn, dtype, mode, ftz, saturation)
+    if not is_float(dtype):
+        return binary_arithmetic_tensorlike(fn, x, y)
     return binary_arithmetic_tensorlike(
-        fn,
-        x,
-        y,
-        rounding_mode=rounding_mode,
-        flush_to_zero=flush_to_zero,
+        fn, x, y, rounding_mode=mode, flush_to_zero=ftz,
+        saturate=saturation == SaturationMode.SAT,
     )
 
 
@@ -133,10 +163,8 @@ def math_fma_impl(
     y = promote_and_broadcast_to(y, ty)
     z = promote_and_broadcast_to(z, ty)
 
-    if saturation_mode == SaturationMode.SATFINITE:
-        raise TypeCheckingError(
-            "fma does not implement SaturationMode.SATFINITE yet"
-        )
+    _check_arithmetic_options("fma", ty.tensor_dtype(), rounding_mode,
+                              flush_to_zero, saturation_mode, relu=relu, oob=oob)
     return add_operation(
         FmaOperation,
         ty,
@@ -151,33 +179,59 @@ def math_fma_impl(
     )
 
 
-@impl(cl_math.truediv)
-def math_truediv_impl(x: Var, y: Var, approx: Var):
+def _division_operands(x: Var, y: Var, *, fast: bool = False):
     require_scalar_or_vector_type(x)
     require_scalar_or_vector_type(y)
-    if not require_constant_bool(approx):
-        return binary_arithmetic_tensorlike("truediv", x, y)
-
     ty = common_type(x, y)
     dtype = ty.tensor_dtype()
-    if not is_float(dtype) or dtype == datatype.float64:
-        return binary_arithmetic_tensorlike("truediv", x, y)
+    if not is_float(dtype):
+        if fast:
+            raise TypeCheckingError("truediv_fast requires float16, bfloat16, or float32 operands")
+        ty = x.ctx.typing_hooks.get_tensor_like_type(datatype.float32, ty.tensor_shape())
+    elif not datatype.is_unrestricted_float(dtype):
+        raise TypeCheckingError("division requires float16, bfloat16, float32, or float64 operands")
+    return promote_and_broadcast_to(x, ty), promote_and_broadcast_to(y, ty), ty
 
-    x = promote_and_broadcast_to(x, ty)
-    y = promote_and_broadcast_to(y, ty)
-    x = astype(x, datatype.float32)
-    y = astype(y, datatype.float32)
 
-    def fast_fdividef(lhs, rhs):
-        return add_operation(
-            ForeignFunction,
-            ScalarTy(datatype.float32),
-            function_name="__nv_fast_fdividef",
-            operands_=(lhs, rhs),
+@impl(cl_math.truediv)
+def math_truediv_impl(x: Var, y: Var, rounding_mode: Var, flush_to_zero: Var):
+    mode = require_constant_enum(rounding_mode, RoundingMode)
+    ftz = require_constant_bool(flush_to_zero)
+    x, y, ty = _division_operands(x, y)
+    if ftz and ty.tensor_dtype() != datatype.float32:
+        raise TypeCheckingError("truediv flush_to_zero=True is supported only for float32 operands")
+    return binary_arithmetic_tensorlike(
+        "truediv", x, y, rounding_mode=mode, flush_to_zero=ftz,
+    )
+
+
+@impl(operator.truediv, overload=(TensorLikeTy, TensorLikeTy))
+def math_truediv_operator_impl(x: Var, y: Var):
+    x, y, _ = _division_operands(x, y)
+    return binary_arithmetic_tensorlike("truediv", x, y, rounding_mode=RoundingMode.RN)
+
+
+@impl(cl_math.truediv_fast)
+def math_truediv_fast_impl(x: Var, y: Var, approx_range: Var, flush_to_zero: Var):
+    approx_range = require_constant_str(approx_range)
+    if approx_range not in ("full", "partial"):
+        raise TypeCheckingError(
+            f"truediv_fast approx_range must be 'full' or 'partial'; got {approx_range!r}."
         )
-
-    value = vector_elementwise_apply(fast_fdividef, x, y)
-    return astype(value, dtype)
+    ftz = require_constant_bool(flush_to_zero)
+    x, y, ty = _division_operands(x, y, fast=True)
+    if ty.tensor_dtype() == datatype.float64:
+        raise TypeCheckingError(
+            "truediv_fast does not support float64 operands; use truediv instead."
+        )
+    if ftz and ty.tensor_dtype() != datatype.float32:
+        raise TypeCheckingError(
+            "truediv_fast flush_to_zero=True is supported only for float32 operands"
+        )
+    mode = RoundingMode.FULL if approx_range == "full" else RoundingMode.APPROX
+    return binary_arithmetic_tensorlike(
+        "truediv", x, y, rounding_mode=mode, flush_to_zero=ftz,
+    )
 
 
 @impl(cl_math.sqrt, fixed_args=["sqrt"])
@@ -199,24 +253,6 @@ def math_rsqrt_impl(x: Var, flush_to_zero: Var):
     if ftz and ty.tensor_dtype() != datatype.float32:
         raise TypeCheckingError("rsqrt flush_to_zero=True is supported only for float32 operands")
     return add_operation(MathUnaryOperation, ty, fn="rsqrt", x=x, flush_to_zero=ftz)
-
-
-@impl(cl_math.rsqrt_fast, fixed_args=["rsqrt"])
-@impl(cl_math.sqrt_fast, fixed_args=["sqrt"])
-@impl(cl_math.reciprocal_fast, fixed_args=["reciprocal"])
-def math_unary_rounded_fast_impl(fn: str, x: Var, flush_to_zero: Var):
-    ty = require_scalar_or_vector_type(x, datatype.is_unrestricted_float)
-    dtype = ty.tensor_dtype()
-    ftz = require_constant_bool(flush_to_zero)
-    name = f"{fn}_fast"
-    if dtype == datatype.float64:
-        if fn == "sqrt":
-            raise TypeCheckingError(f"{name} does not support float64 operands; use sqrt instead")
-        if not ftz:
-            raise TypeCheckingError(f"{name} with float64 operands requires flush_to_zero=True")
-    elif ftz and dtype != datatype.float32:
-        raise TypeCheckingError(f"{name} flush_to_zero=True is supported only for float32 operands")
-    return add_operation(MathUnaryOperation, ty, fn=fn, x=x, fast=True, flush_to_zero=ftz)
 
 
 @impl(cl_math.bitwise_and, fixed_args=["and_"])
@@ -288,6 +324,9 @@ def math_negative_impl(x: Var):
     return unary("neg", UNARY_INT_FLOAT, x)
 
 
+@impl(cl_math.rsqrt_fast, fixed_args=["rsqrt"])
+@impl(cl_math.sqrt_fast, fixed_args=["sqrt"])
+@impl(cl_math.reciprocal_fast, fixed_args=["reciprocal"])
 @impl(cl_math.sin_fast, fixed_args=["sin"])
 @impl(cl_math.cos_fast, fixed_args=["cos"])
 @impl(cl_math.exp_fast, fixed_args=["exp"])
@@ -299,10 +338,13 @@ def math_unary_fast_ftz_impl(fn: str, x: Var, flush_to_zero: Var):
     name = f"{fn}_fast"
     ftz = require_constant_bool(flush_to_zero)
     if dtype == datatype.float64:
-        raise TypeCheckingError(
-            f"{name} does not support {dtype} operands; use {fn} instead."
-        )
-    if ftz and dtype != datatype.float32:
+        if fn not in ("reciprocal", "rsqrt"):
+            raise TypeCheckingError(
+                f"{name} does not support {dtype} operands; use {fn} instead."
+            )
+        if not ftz:
+            raise TypeCheckingError(f"{name} with float64 operands requires flush_to_zero=True")
+    elif ftz and dtype != datatype.float32:
         raise TypeCheckingError(
             f"{name} with {dtype} operands requires flush_to_zero=False; got True."
         )
@@ -354,14 +396,24 @@ def math_unary_fast_impl(fn: str, x: Var):
 
 
 @impl(cl_math.sincos)
-def math_sincos_impl(x: Var, approx: Var):
-    x_ty = require_scalar_type(x, is_float)
+def math_sincos_impl(x: Var):
+    return _sincos(x, fast=False)
+
+
+@impl(cl_math.sincos_fast)
+def math_sincos_fast_impl(x: Var):
+    return _sincos(x, fast=True)
+
+
+def _sincos(x: Var, *, fast: bool):
+    ty = require_scalar_or_vector_type(x, datatype.is_unrestricted_float)
+    dtype = ty.tensor_dtype()
+    if fast and dtype == datatype.float64:
+        raise TypeCheckingError(
+            "sincos_fast does not support float64 operands; use sincos instead."
+        )
     results = add_operation_variadic(
-        MathUnaryOperation,
-        (x_ty, x_ty),
-        fn="sincos",
-        x=x,
-        fast=require_constant_bool(approx),
+        MathUnaryOperation, (ty, ty), fn="sincos", x=x, fast=fast,
     )
     return build_tuple(results)
 
@@ -408,18 +460,29 @@ def math_float_fpclass_impl(fn: str, x: Var):
 
 
 @impl(cl_math.pow)
-def math_pow_impl(x: Var, y: Var, approx: Var):
-    # The approximate implementation doesn't support negative bases, so it is not used for
-    # integer exponents. Instead, these use FPowI, which is exact.
-    rounding_mode = None
-    if require_constant_bool(approx) and is_float(y.get_loose_type().tensor_dtype()):
-        dtype = common_type(x, y).tensor_dtype()
-        if dtype != datatype.float32:
-            raise TypeCheckingError(
-                f"pow(approx=True) is only supported for float32, not {dtype}"
-            )
-        rounding_mode = RoundingMode.APPROX
-    return binary_arithmetic_tensorlike("pow", x, y, rounding_mode)
+def math_pow_impl(x: Var, y: Var):
+    require_scalar_or_vector_type(x)
+    require_scalar_or_vector_type(y)
+    # Preserve promotion and the existing integer-exponent (FPowI) dispatch.
+    return binary_arithmetic_tensorlike("pow", x, y)
+
+
+@impl(cl_math.pow_fast)
+def math_pow_fast_impl(x: Var, y: Var):
+    require_scalar_or_vector_type(x)
+    require_scalar_or_vector_type(y)
+    if not is_float(y.get_loose_type().tensor_dtype()):
+        raise TypeCheckingError(
+            "pow_fast requires a floating-point exponent before promotion; "
+            "integer/bool exponents are not supported. "
+            "Use pow or cast the exponent to floating point."
+        )
+    dtype = common_type(x, y).tensor_dtype()
+    if dtype == datatype.float64:
+        raise TypeCheckingError("pow_fast does not support float64 operands; use pow instead.")
+    return binary_arithmetic_tensorlike(
+        "pow", x, y, rounding_mode=RoundingMode.APPROX,
+    )
 
 
 @impl(cl_math.atan2, fixed_args=["atan2"])

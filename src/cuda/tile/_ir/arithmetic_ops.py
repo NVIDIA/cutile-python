@@ -467,6 +467,7 @@ class RawBinaryArithmeticOperation(Operation, opcode="raw_binary_arith"):
     rounding_mode: RoundingMode | None = attribute(default=None)
     flush_to_zero: bool = attribute(default=False)
     propagate_nan: bool = attribute(default=False)
+    saturate: bool = attribute(default=False)
     lhs: Var[TensorLikeTy] = operand()
     rhs: Var[TensorLikeTy] = operand()
 
@@ -551,6 +552,23 @@ class RawBinaryArithmeticOperation(Operation, opcode="raw_binary_arith"):
                                           f" for {self.fn}, {kind}")
 
     @override
+    def rewrite_for_all_backends(self):
+        if not is_float(self.lhs.get_type().tensor_dtype()):
+            return NotImplemented
+        if self.fn in ("add", "sub", "mul"):
+            from cuda.lang._ir.math_lowering import rewrite_binary_arithmetic
+            return rewrite_binary_arithmetic(self)
+        if self.fn == "pow":
+            from cuda.lang._ir.math_lowering import rewrite_pow
+            return rewrite_pow(self)
+        if self.fn == "truediv" and (self.rounding_mode is not None or self.flush_to_zero):
+            from cuda.lang._ir.math_lowering import MathDivLowering
+            return MathDivLowering(
+                self.lhs, self.rhs, self.rounding_mode or RoundingMode.RN, self.flush_to_zero,
+            ).rewrite()
+        return NotImplemented
+
+    @override
     def rewrite_before_llvm_gen(self):
         from cuda.lang._ir.op_defs import call_intrinsic
         from cuda.lang._passes.ir2llvm import libdevice_math
@@ -593,18 +611,10 @@ class RawBinaryArithmeticOperation(Operation, opcode="raw_binary_arith"):
                 q = binary_arithmetic_tensorlike_raw("floordiv", lhs_minus_one, self.rhs)
                 res = binary_arithmetic_tensorlike_raw("add", q, one)
                 return where_raw(is_zero, zero, res)
-            case "pow" if is_float(dtype) and not self.flush_to_zero and (
-                    self.rounding_mode in (None, RoundingMode.APPROX)):
-                return libdevice_math(
-                    "pow", dtype, self.lhs, self.rhs,
-                    fast=self.rounding_mode == RoundingMode.APPROX)
             case "atan2" if is_float(dtype) and not self.flush_to_zero:
                 return libdevice_math("atan2", dtype, self.lhs, self.rhs)
             case "min" | "max" if not self.flush_to_zero:
                 return self._rewrite_minmax()
-            case "add" | "sub" | "mul" | "truediv" if is_float(dtype) and (
-                    self.rounding_mode is not None or self.flush_to_zero):
-                return self._rewrite_float_with_modifiers()
 
         return NotImplemented
 
@@ -624,46 +634,10 @@ class RawBinaryArithmeticOperation(Operation, opcode="raw_binary_arith"):
             intrinsic = llvm.umax if self.fn == "max" else llvm.umin
         return call_intrinsic(intrinsic, self.lhs, self.rhs)
 
-    def _rewrite_float_with_modifiers(self):
-        from cuda.lang._ir.op_defs import call_intrinsic
-        from cuda.lang._ir.op_impl.vector_impl import vector_elementwise_apply
-        from cuda.lang._ir.type import VectorTy
-        from cuda.lang._stub import nvvm
-        from cuda.lang._target import TargetInfo
-
-        ty = self.result_var.get_type()
-        dtype = ty.tensor_dtype()
-        rounding_mode = self.rounding_mode or RoundingMode.RN
-        if dtype not in (datatype.float32, datatype.float64):
-            if rounding_mode == RoundingMode.RN and not self.flush_to_zero:
-                return binary_arithmetic_tensorlike_raw(self.fn, self.lhs, self.rhs)
-            return NotImplemented
-
-        ftz = "_ftz" if self.flush_to_zero else ""
-        if (self.fn in ("add", "sub", "mul") and dtype == datatype.float32
-                and isinstance(ty, VectorTy) and ty.length % 2 == 0
-                and TargetInfo.get_current().major >= 10):
-            # The intrinsic accepts <N x float>; the backend splits it into pairs.
-            intrinsic = getattr(nvvm, f"{self.fn}{ftz}_packed_f32x2")
-            # The low three bits of nvvm::MathFlag encode its RoundingMode.
-            flags = {RoundingMode.RN: 1, RoundingMode.RM: 2,
-                     RoundingMode.RP: 3, RoundingMode.RZ: 4}[rounding_mode]
-            return call_intrinsic(intrinsic, loosely_typed_const(flags), self.lhs, self.rhs)
-
-        fn = {"sub": "add", "truediv": "div"}.get(self.fn, self.fn)
-        suffix = "d" if dtype == datatype.float64 else "f"
-        name = f"{fn}_{rounding_mode.name.lower()}{ftz}_{suffix}"
-        if fn == "div" and rounding_mode == RoundingMode.FULL:
-            name = f"div_full{ftz}"
-        intrinsic = getattr(nvvm, name)
-        rhs = unary_raw("neg", self.rhs) if self.fn == "sub" else self.rhs
-        return vector_elementwise_apply(
-            lambda x, y: call_intrinsic(intrinsic, x, y), self.lhs, rhs)
-
     @override
     def generate_llvm(self, ctx):
         from cuda.lang._llvm_bitcode import Binop
-        simple = self.rounding_mode is None and not self.flush_to_zero
+        simple = self.rounding_mode is None and not self.flush_to_zero and not self.saturate
         if not simple:
             raise NotImplementedError()
         ty = self.result_var.get_type()
@@ -690,22 +664,24 @@ class RawBinaryArithmeticOperation(Operation, opcode="raw_binary_arith"):
 def binary_arithmetic_tensorlike_raw(fn: str, x: Var[TensorLikeTy], y: Var[TensorLikeTy],
                                      rounding_mode: RoundingMode | None = None,
                                      flush_to_zero: bool = False,
-                                     propagate_nan: bool = False) -> Var[TensorLikeTy]:
+                                     propagate_nan: bool = False,
+                                     saturate: bool = False) -> Var[TensorLikeTy]:
     ty = x.get_type()
     assert ty == y.get_type(), f"{ty} != {y.get_type()}"
-    # FIXME: remove cutile-specific check
-    check_rd_and_ftz(fn, rounding_mode, flush_to_zero, ty.tensor_dtype())
+    if isinstance(ty, TileTy):
+        check_rd_and_ftz(fn, rounding_mode, flush_to_zero, ty.tensor_dtype())
     return add_operation(RawBinaryArithmeticOperation, ty, fn=fn, lhs=x, rhs=y,
                          rounding_mode=rounding_mode, flush_to_zero=flush_to_zero,
-                         propagate_nan=propagate_nan)
+                         propagate_nan=propagate_nan, saturate=saturate)
 
 
 def binary_arithmetic_tensorlike(fn: str, x: Var[TensorLikeTy], y: Var[TensorLikeTy],
                                  rounding_mode: RoundingMode | None = None,
                                  flush_to_zero: bool = False,
-                                 propagate_nan: bool = False) -> Var[TensorLikeTy]:
+                                 propagate_nan: bool = False,
+                                 saturate: bool = False) -> Var[TensorLikeTy]:
     res = _binary_arithmetic_tensorlike(fn, var2sym(x), var2sym(y),
-                                        rounding_mode, flush_to_zero, propagate_nan)
+                                        rounding_mode, flush_to_zero, propagate_nan, saturate)
     return sym2var(res)
 
 
@@ -730,7 +706,7 @@ class RawFPowIOperation(Operation, opcode="raw_fpowi"):
         return bc.encode_FPowIOp(ctx.builder, res_typeid, base, exponent)
 
     @override
-    def rewrite_before_llvm_gen(self):
+    def rewrite_for_all_backends(self):
         from cuda.lang._passes.ir2llvm import libdevice_math
 
         dtype = self.result_var.get_type().tensor_dtype()

@@ -8,34 +8,77 @@ from cuda.tile._cext import _binary_wrapping_arithmetic_tensorlike
 
 
 @simt_stub(static_eval_ok=True, compiled_host=True)
-def add(x, y, /, *, rounding_mode: RoundingMode | None = None,
-        flush_to_zero: bool = False):
-    """Compute ``x + y``.
+def add(x, y, /, *, rounding_mode=RoundingMode.RN, flush_to_zero=False,
+        saturation_mode=SaturationMode.NONE):
+    """Compute ``x + y`` after promotion and broadcasting.
 
     Args:
-        rounding_mode: The rounding mode.
-        flush_to_zero: Whether to flush subnormal inputs and results to
-            sign-preserving zero.
+        x, y: Numeric scalars or vectors with integer, float16, bfloat16,
+            float32, or float64 dtype.
+        rounding_mode (const RoundingMode): RN (default), RZ, RM, or RP.
+            Integer operands require RN.
+        flush_to_zero (const bool): Defaults to False. True flushes subnormal
+            inputs and results to sign-preserving zero. Supported for float32
+            and float16 with RN; all other cases require False.
+        saturation_mode (const SaturationMode): NONE (default) or SAT.
+            SAT clamps to [0, 1] and maps NaN to positive zero. Supported for
+            float32 and float16 with RN; all other cases require NONE.
+
+    Accuracy:
+        Without FTZ or saturation, floating-point results are correctly
+        rounded in the selected direction. Integer results follow the
+        ordinary integer arithmetic rules.
     """
     ...
 
 
 @simt_stub(static_eval_ok=True, compiled_host=True)
-def sub(x, y, /, *, rounding_mode: RoundingMode | None = None,
-        flush_to_zero: bool = False):
-    """Compute ``x - y``.
+def sub(x, y, /, *, rounding_mode=RoundingMode.RN, flush_to_zero=False,
+        saturation_mode=SaturationMode.NONE):
+    """Compute ``x - y`` after promotion and broadcasting.
 
     Args:
-        rounding_mode: The rounding mode.
-        flush_to_zero: Whether to flush subnormal inputs and results to
-            sign-preserving zero.
+        x, y: Numeric scalars or vectors with integer, float16, bfloat16,
+            float32, or float64 dtype.
+        rounding_mode (const RoundingMode): RN (default), RZ, RM, or RP.
+            Integer operands require RN.
+        flush_to_zero (const bool): Defaults to False. True flushes subnormal
+            inputs and results to sign-preserving zero. Supported for float32
+            and float16 with RN; all other cases require False.
+        saturation_mode (const SaturationMode): NONE (default) or SAT.
+            SAT clamps to [0, 1] and maps NaN to positive zero. Supported for
+            float32 and float16 with RN; all other cases require NONE.
+
+    Accuracy:
+        Without FTZ or saturation, floating-point results are correctly
+        rounded in the selected direction. Integer results follow the
+        ordinary integer arithmetic rules.
     """
     ...
 
 
 @simt_stub(static_eval_ok=True, compiled_host=True)
-def mul(x, y, /):
-    """Compute ``x * y``."""
+def mul(x, y, /, *, rounding_mode=RoundingMode.RN, flush_to_zero=False,
+        saturation_mode=SaturationMode.NONE):
+    """Compute ``x * y`` after promotion and broadcasting.
+
+    Args:
+        x, y: Numeric scalars or vectors with integer, float16, bfloat16,
+            float32, or float64 dtype.
+        rounding_mode (const RoundingMode): RN (default), RZ, RM, or RP.
+            Integer operands require RN.
+        flush_to_zero (const bool): Defaults to False. True flushes subnormal
+            inputs and results to sign-preserving zero. Supported for float32
+            and float16 with RN; all other cases require False.
+        saturation_mode (const SaturationMode): NONE (default) or SAT.
+            SAT clamps to [0, 1] and maps NaN to positive zero. Supported for
+            float32 and float16 with RN; all other cases require NONE.
+
+    Accuracy:
+        Without FTZ or saturation, floating-point results are correctly
+        rounded in the selected direction. Integer results follow the
+        ordinary integer arithmetic rules.
+    """
     ...
 
 
@@ -100,31 +143,74 @@ def fma(
     relu=False,
     oob=False,
 ):
-    """Compute fused ``x * y + z`` with one rounding step.
+    """Compute fused ``x * y + z`` with one arithmetic rounding.
 
     Args:
-        x: First multiplicand.
-        y: Second multiplicand.
-        z: Value added to ``x * y``.
-        rounding_mode: The rounding mode.
-        saturation_mode: The saturation mode. ``SAT`` limits the result to
-            ``[0.0, 1.0]`` and flushes a NaN result to positive zero.
-        flush_to_zero: Whether to flush subnormal inputs and results to
-            sign-preserving zero.
-        relu: Whether to apply ReLU to the result.
-        oob: Whether to set the result to zero when an operand is an OOB NaN.
+        x, y, z: Floating scalars or vectors, promoted to float16, bfloat16,
+            float32, or float64.
+        rounding_mode (const RoundingMode): RN (default), RZ, RM, or RP.
+        flush_to_zero (const bool): Defaults to False. True flushes subnormal
+            inputs and results to sign-preserving zero. Supported for float32
+            and float16 with RN; all other cases require False.
+        saturation_mode (const SaturationMode): NONE (default) or SAT.
+            SAT clamps to [0, 1] and maps NaN to positive zero. Supported for
+            float32 and float16 with RN; all other cases require NONE.
+        relu (const bool): Defaults to False. Half RN only; clamps negative
+            results to zero. Requires SM80+ and saturation_mode=NONE.
+        oob (const bool): Defaults to False. Half RN only; sets the result to
+            zero for an OOB NaN operand. Requires SM90+, flush_to_zero=False,
+            and saturation_mode=NONE.
+
+    Accuracy:
+        Without other modifiers, the fused result is correctly rounded in
+        the selected direction. Directed half modes require FTZ, saturation,
+        ReLU, and OOB handling disabled. RN bfloat16 requires SM80 or newer.
     """
     ...
 
 
 @simt_stub(static_eval_ok=True, compiled_host=True)
-def truediv(x, y, /, *, approx=False):
-    """Compute ``x / y``.
+def truediv(x, y, /, *, rounding_mode=RoundingMode.RN, flush_to_zero=False):
+    """Compute ``x / y`` with CUDA C++ division accuracy by default.
 
     Args:
-        approx: Whether to use an approximate implementation if one is available
-            for the given operand types.
+        x, y: Numeric scalars or vectors. Operands are promoted to a common
+            dtype; integer-only inputs produce float32. Supported floating
+            dtypes are float16, bfloat16, float32, and float64.
+        rounding_mode (const RoundingMode): RN (default), RZ, RM, or RP.
+        flush_to_zero (const bool): Defaults to False. If True,
+            flush subnormal inputs and results to sign-preserving zero.
+            True is supported only when the promoted dtype is float32.
+
+    Accuracy:
+        Float32/float64 without FTZ and directed half modes are correctly
+        rounded. Half RN follows CUDA C++ division accuracy.
+        The ``/`` operator uses these defaults.
     """
+    ...
+
+
+@simt_stub
+def truediv_fast(x, y, /, *, approx_range, flush_to_zero=False):
+    """Compute an approximate ``x / y`` with explicit input-range coverage.
+
+    Args:
+        x, y: Scalars or vectors promoted to float16, bfloat16, or float32.
+        approx_range ("full" | "partial"): Required. "full" selects the full-range
+            approximation; "partial" selects the restricted-range approximation.
+        flush_to_zero (const bool): Defaults to False. If True,
+            flush subnormal inputs and results to sign-preserving zero.
+            True is supported only when the promoted dtype is float32.
+
+    Accuracy:
+        Float32 maximum error is 2 ULPs for "full". For "partial", this
+        bound applies when ``abs(y)`` is in ``[2**-126, 2**126]``.
+        For larger finite denominator magnitudes, "partial" returns signed
+        zero for finite numerators and NaN for infinite numerators.
+        Half results additionally include RN narrowing error.
+        These approximations are not IEEE correctly rounded division.
+    """
+    ...
 
 
 @simt_stub
@@ -343,12 +429,35 @@ def cos_fast(x, /, *, flush_to_zero=False):
 
 
 @simt_stub
-def sincos(x, /, *, approx=False):
-    """Compute both the sine and cosine of ``x``.
+def sincos(x, /):
+    """Return the sine and cosine of ``x`` in radians with CUDA C++ math accuracy.
 
     Args:
-        approx: Whether to use an approximate implementation if one is available
-            for the given operand types.
+        x: Input scalar or vector with dtype float16, bfloat16, float32,
+            or float64. Both results have the input dtype and shape.
+
+    Accuracy:
+        Each result follows the corresponding standard sin/cos accuracy
+        contract, including half corrections. Results are not guaranteed
+        to be correctly rounded.
+    """
+    ...
+
+
+@simt_stub
+def sincos_fast(x, /):
+    """Return the sine and cosine of ``x`` in radians with CUDA fast math accuracy.
+
+    Args:
+        x: Input scalar or vector with dtype float16, bfloat16, or float32.
+            Both results have the input dtype and shape.
+
+    Accuracy:
+        Follows CUDA fast sincos accuracy, without FTZ. Half results
+        additionally include RN narrowing error. Results are not guaranteed
+        to be correctly rounded.
+        See the `CUDA math accuracy table
+        <https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html>`_.
     """
     ...
 
@@ -631,12 +740,50 @@ def isnormal(x, /):
 
 
 @simt_stub
-def pow(x, y, /, *, approx=False):
-    """Calculate the value of ``x`` to the power of ``y``.
+def pow(x, y, /):
+    """Compute ``x ** y`` with CUDA C++ power accuracy.
 
     Args:
-        approx: Whether to use an approximate implementation. Only supported for float32.
-            Has no effect for integer exponents, which use an exact implementation.
+        x, y: Numeric scalars or vectors, promoted to float16, bfloat16,
+            float32, or float64. At least one operand must be floating point
+            for nonconstant inputs. Shapes follow the usual broadcasting rules.
+            Integer/bool exponents with a dtype that fits int32 use integer
+            power; True represents +1. Wider integer exponents use floating power.
+
+    Accuracy:
+        Follows CUDA floating or integer power accuracy, including domain
+        and special-value handling. Results are not guaranteed to be correctly
+        rounded, including for integer exponents. The ``**`` operator uses
+        the same behavior.
+    """
+    ...
+
+
+@simt_stub
+def pow_fast(x, y, /):
+    """Compute ``x ** y`` with CUDA fast floating-exponent power accuracy.
+
+    Args:
+        x, y: Scalars or vectors promoted to float16, bfloat16, or float32.
+            The exponent must be floating point before promotion; integer/bool
+            exponents and literals are rejected. Shapes follow the usual
+            broadcasting rules. The intended numerical domain is finite
+            ``x > 0`` and finite ``y``; these value constraints are not checked
+            at runtime.
+
+    Accuracy:
+        Follows CUDA fast power accuracy for positive bases, without FTZ.
+        Its approximation is derived from exp2(y * log2(x)).
+        Error depends on both arguments; there is no uniform ULP bound.
+        Half results additionally include RN narrowing error. Negative bases
+        produce NaN, including when a floating exponent has an integral value.
+        Zero bases and nonfinite inputs do not follow all standard pow special
+        cases: for example, ``pow_fast(0.0, 0.0)`` and ``pow_fast(1.0, inf)``
+        can produce NaN. Results can underflow or overflow; subnormal behavior
+        follows the fast library. Use pow for integer exponents and standard
+        domain/special-value handling.
+        See the `CUDA math accuracy table
+        <https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html>`_.
     """
     ...
 
@@ -749,6 +896,7 @@ __all__ = (
     "wrapping_mul",
     "fma",
     "truediv",
+    "truediv_fast",
     "reciprocal",
     "reciprocal_fast",
     "floordiv",
@@ -767,6 +915,7 @@ __all__ = (
     "cos",
     "cos_fast",
     "sincos",
+    "sincos_fast",
     "tan",
     "tan_fast",
     "sinh",
@@ -789,6 +938,7 @@ __all__ = (
     "isfinite",
     "isnormal",
     "pow",
+    "pow_fast",
     "maximum",
     "minimum",
     "bitwise_and",

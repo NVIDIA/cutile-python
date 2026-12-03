@@ -2444,6 +2444,7 @@ class LLVMTokenType(Type):
     pass
 
 
+@dataclass(kw_only=True)
 class LLVMVoidType(Type):
     def _print_mlir_unqualified(self, p):
         p("void")

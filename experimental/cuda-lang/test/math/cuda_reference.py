@@ -20,6 +20,12 @@ _CPP_TYPES = {
     cl.bfloat16: "__nv_bfloat16",
     cl.float32: "float",
     cl.float64: "double",
+    cl.bool_: "bool",
+    cl.int8: "signed char",
+    cl.int16: "short",
+    cl.int32: "int",
+    cl.uint8: "unsigned char",
+    cl.uint16: "unsigned short",
 }
 _HEADERS = """
 #include <cuda_fp16.h>
@@ -42,16 +48,50 @@ def unary_reference_source(dtype, expression, *, includes=()):
     """
 
 
-def binary_reference_source(dtype, expression):
-    """Generate a typed binary reference; expression uses scalars `x` and `y`."""
-    return _HEADERS + f"""
+def binary_reference_source(dtype, expression, *, rhs_dtype=None, includes=()):
+    """Generate a binary reference; RHS defaults to the input/output dtype."""
+    return _HEADERS + "".join(f"#include <{header}>\n" for header in includes) + f"""
     using T = {_CPP_TYPES[dtype]};
+    using R = {_CPP_TYPES[dtype if rhs_dtype is None else rhs_dtype]};
     extern "C" __global__ void reference(
-        const T* lhs, const T* rhs, T* output, int count) {{
+        const T* lhs, const R* rhs, T* output, int count) {{
         const int i = blockIdx.x * blockDim.x + threadIdx.x;
         if (i < count) {{
             const T x = lhs[i];
-            const T y = rhs[i];
+            const R y = rhs[i];
+            output[i] = {expression};
+        }}
+    }}
+    """
+
+
+def unary_pair_reference_source(dtype, statements):
+    """Generate two outputs; statements set scalar `first` and `second` from `x`."""
+    return _HEADERS + f"""
+    using T = {_CPP_TYPES[dtype]};
+    extern "C" __global__ void reference(
+        const T* input, T* output_first, T* output_second, int count) {{
+        const int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) {{
+            const T x = input[i];
+            T first, second;
+            {statements}
+            output_first[i] = first;
+            output_second[i] = second;
+        }}
+    }}
+    """
+
+
+def ternary_reference_source(dtype, expression):
+    """Generate a typed ternary reference; expression uses scalars `x`, `y`, and `z`."""
+    return _HEADERS + f"""
+    using T = {_CPP_TYPES[dtype]};
+    extern "C" __global__ void reference(
+        const T* a, const T* b, const T* c, T* output, int count) {{
+        const int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) {{
+            const T x = a[i], y = b[i], z = c[i];
             output[i] = {expression};
         }}
     }}
@@ -136,10 +176,10 @@ def compile_cuda(tmp_path_factory):
             _cuda_call(driver.cuModuleUnload, module)
 
 
-def run_reference(stream, kernel, *inputs):
-    """Run a unary/binary reference with matching contiguous Torch tensors."""
-    output = torch.empty_like(inputs[0])
-    tensors = (*inputs, output)
+def run_reference(stream, kernel, *inputs, num_outputs=1):
+    """Run a reference with contiguous inputs and one or more matching outputs."""
+    outputs = tuple(torch.empty_like(inputs[0]) for _ in range(num_outputs))
+    tensors = (*inputs, *outputs)
     count = inputs[0].numel()
     arguments = (
         (*(tensor.data_ptr() for tensor in tensors), count),
@@ -147,4 +187,4 @@ def run_reference(stream, kernel, *inputs):
     )
     _cuda_call(driver.cuLaunchKernel, kernel, (count + 31) // 32, 1, 1, 32, 1, 1,
                0, stream.cuda_stream, arguments, 0)
-    return output
+    return outputs[0] if num_outputs == 1 else outputs

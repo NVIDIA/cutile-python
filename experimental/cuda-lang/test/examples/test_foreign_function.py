@@ -46,9 +46,13 @@ def test_ffi_malloc():
         ptr_dtype = cl.pointer_dtype(cl.int32)
         ptr: cl.Pointer = ffi("malloc", ptr_dtype, (cl.uint64(4),))
         ptr.store(75)
-        out[0] = ptr.load()
+        other: cl.Pointer = ffi("malloc", ptr_dtype, (cl.uint64(4),))
+        other.store(25)
+        out[0] = ptr.load() + other.load()
+        # Repeated void calls must recognize and reuse the same function signature.
         ffi("free", None, (ptr,))
+        ffi("free", None, (other,))
 
     out = torch.zeros(1, dtype=torch.int32).cuda(0)
     cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (out,))
-    assert out.cpu().item() == 75
+    assert out.cpu().item() == 100

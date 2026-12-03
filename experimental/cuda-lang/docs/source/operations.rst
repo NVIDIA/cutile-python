@@ -176,6 +176,7 @@ Math
     wrapping_mul
     fma
     truediv
+    truediv_fast
     reciprocal
     reciprocal_fast
     floordiv
@@ -183,6 +184,7 @@ Math
     integer_remainder
     divmod
     pow
+    pow_fast
     minimum
     maximum
     where
@@ -207,6 +209,7 @@ Math
     cos
     cos_fast
     sincos
+    sincos_fast
     tan
     tan_fast
     sinh

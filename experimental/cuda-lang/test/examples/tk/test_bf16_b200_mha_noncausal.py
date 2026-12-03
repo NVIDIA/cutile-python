@@ -663,10 +663,10 @@ def mha_kernel(
                 if warp == 8 and cl.elect_sync():
                     cl.mbarrier_arrive(rescale_finished.pointer(qid))
                 invalid = row_sum == cl.float32(0.0) or row_sum != row_sum
-                inv_norm = cl.truediv(
+                inv_norm = cl.truediv_fast(
                     cl.float32(1.0),
                     cl.float32(1.0) if invalid else row_sum,
-                    approx=True,
+                    approx_range="partial",
                 )
                 cl.mbarrier_wait_parity(tile_arrived.pointer(qid), end_phase)
                 cl.copy_async_bulk_wait_group(0, read=True)
