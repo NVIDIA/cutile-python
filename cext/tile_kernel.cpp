@@ -3901,14 +3901,26 @@ static PythonArgProfile* python_arg_profile_lookup_impl(
                             std::move(leaf_pyarg_breadth_first_indices),
                             std::move(*arg_kinds),
                             std::move(*flat_param_annotations)));
-                map->insert(ProfileMapKey{new_profile}, 0);
-                return new_profile.get();
+                ProfileMap::Item* inserted = map->insert(ProfileMapKey{new_profile}, 0);
+                if (!inserted->key.node->leaf) {
+                    raise(PyExc_RuntimeError,
+                          "Internal error: ProfileMap entry for a kernel argument profile "
+                          "is not a leaf node");
+                    return nullptr;
+                }
+                return static_cast<PythonArgProfile*>(inserted->key.node.get());
             }
 
             RefPtr<ExpandAggregates> new_node = steal(new ExpandAggregates(
                     query.to_owned(), parent, depth, std::move(aggregate_args)));
-            map->insert(ProfileMapKey{new_node}, 0);
-            next = new_node.get();
+            ProfileMap::Item* inserted = map->insert(ProfileMapKey{new_node}, 0);
+            if (inserted->key.node->leaf) {
+                raise(PyExc_RuntimeError,
+                      "Internal error: ProfileMap entry for an aggregate argument expansion "
+                      "is a leaf node");
+                return nullptr;
+            }
+            next = static_cast<ExpandAggregates*>(inserted->key.node.get());
         }
 
         query.mark_start();
