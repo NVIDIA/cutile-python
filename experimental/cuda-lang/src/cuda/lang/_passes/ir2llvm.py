@@ -243,8 +243,11 @@ def _try_rewrite_before_llvm_gen(ctx: LLVMLoweringContext, op: ir.Operation) -> 
 
 RoundingModeSuffix = {RoundingMode.RN: "rn", RoundingMode.RZ: "rz",
                       RoundingMode.RM: "rd", RoundingMode.RP: "ru"}
-def libdevice_math(base_name: str, result_dtype: datatype.DType, *operands: ir.Var,
-                   fast: bool = False, rounding_mode: RoundingMode | None = None) -> ir.Var:
+
+
+def libdevice_math(base_name: str, result_dtype: datatype.DType,
+                   *operands: ir.Var, fast: bool = False,
+                   rounding_mode: RoundingMode | None = None) -> ir.Var:
     """Call a scalar-result math function using its declared argument types."""
     from cuda.lang._ir.op_defs import call_libdevice_function
     from cuda.lang._ir.op_impl.vector_impl import vector_elementwise_apply

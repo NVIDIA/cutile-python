@@ -288,6 +288,8 @@ def math_negative_impl(x: Var):
     return unary("neg", UNARY_INT_FLOAT, x)
 
 
+@impl(cl_math.sin_fast, fixed_args=["sin"])
+@impl(cl_math.cos_fast, fixed_args=["cos"])
 @impl(cl_math.exp_fast, fixed_args=["exp"])
 @impl(cl_math.log_fast, fixed_args=["log"])
 @impl(cl_math.log2_fast, fixed_args=["log2"])
@@ -325,6 +327,9 @@ def math_exp2_fast_impl(x: Var, flush_to_zero: Var):
     return add_operation(MathUnaryOperation, ty, fn="exp2", x=x, fast=True, flush_to_zero=ftz)
 
 
+@impl(cl_math.sin, fixed_args=["sin"])
+@impl(cl_math.cos, fixed_args=["cos"])
+@impl(cl_math.tan, fixed_args=["tan"])
 @impl(cl_math.exp, fixed_args=["exp"])
 @impl(cl_math.exp2, fixed_args=["exp2"])
 @impl(cl_math.log, fixed_args=["log"])
@@ -339,18 +344,13 @@ def math_float_unary_impl(fn: str, x: Var):
     return add_operation(MathUnaryOperation, x_ty, fn=fn, x=x)
 
 
-@impl(cl_math.sin, fixed_args=["sin"])
-@impl(cl_math.cos, fixed_args=["cos"])
-@impl(cl_math.tan, fixed_args=["tan"])
-def math_float_approx_unary_impl(fn: str, x: Var, approx: Var):
-    x_ty = require_scalar_or_vector_float_type(x)
-    return add_operation(
-        MathUnaryOperation,
-        x_ty,
-        fn=fn,
-        x=x,
-        fast=require_constant_bool(approx),
-    )
+@impl(cl_math.tan_fast, fixed_args=["tan"])
+@impl(cl_math.tanh_fast, fixed_args=["tanh"])
+def math_unary_fast_impl(fn: str, x: Var):
+    ty = require_scalar_or_vector_type(x, datatype.is_unrestricted_float)
+    if ty.tensor_dtype() == datatype.float64:
+        raise TypeCheckingError(f"{fn}_fast does not support float64 operands; use {fn} instead.")
+    return add_operation(MathUnaryOperation, ty, fn=fn, x=x, fast=True)
 
 
 @impl(cl_math.sincos)

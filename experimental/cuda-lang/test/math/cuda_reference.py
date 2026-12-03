@@ -28,9 +28,9 @@ _HEADERS = """
 """
 
 
-def unary_reference_source(dtype, expression):
+def unary_reference_source(dtype, expression, *, includes=()):
     """Generate a typed unary reference; expression uses the scalar `x`."""
-    return _HEADERS + f"""
+    return _HEADERS + "".join(f"#include <{header}>\n" for header in includes) + f"""
     using T = {_CPP_TYPES[dtype]};
     extern "C" __global__ void reference(const T* input, T* output, int count) {{
         const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -72,13 +72,18 @@ def compile_cuda(tmp_path_factory):
     torch.cuda.init()
     include_dir = find_nvidia_header_directory("cudart")
     if include_dir is None:
-        pytest.fail("CUDA headers are required for the NVRTC math reference")
+        pytest.fail("CUDA runtime headers are required for the NVRTC math reference")
+    # Runtime headers may come from a wheel while CCCL comes from the system toolkit.
+    cccl_include_dir = find_nvidia_header_directory("cccl")
+    if cccl_include_dir is None:
+        pytest.fail("CUDA CCCL headers are required for the NVRTC math reference")
     nvrtc_major, nvrtc_minor = _cuda_call(nvrtc.nvrtcVersion)
     major, minor = torch.cuda.get_device_capability()
     target = f"sm_{major}{minor}"
     options = [
         "--std=c++17", "--ftz=false", "--prec-div=true", "--prec-sqrt=true",
         f"--gpu-architecture={target}", f"--include-path={include_dir}",
+        f"--include-path={cccl_include_dir}",
     ]
     modules = []
 

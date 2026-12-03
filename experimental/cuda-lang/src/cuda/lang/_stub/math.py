@@ -271,23 +271,73 @@ def exp2_fast(x, /, *, flush_to_zero=False):
 
 
 @simt_stub
-def sin(x, /, *, approx=False):
-    """Compute the sine of ``x``.
+def sin(x, /):
+    """Compute the sine of ``x`` in radians with CUDA C++ math accuracy.
 
     Args:
-        approx: Whether to use an approximate implementation if one is available
-            for the given operand types.
+        x: Input scalar or vector with dtype float16, bfloat16, float32,
+            or float64.
+
+    Accuracy:
+        Results are not guaranteed to be correctly rounded.
+        See the `CUDA math accuracy table
+        <https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html#trigonometric-functions>`_.
     """
     ...
 
 
 @simt_stub
-def cos(x, /, *, approx=False):
-    """Compute the cosine of ``x``.
+def sin_fast(x, /, *, flush_to_zero=False):
+    """Compute the sine of ``x`` in radians with fast approximation.
 
     Args:
-        approx: Whether to use an approximate implementation if one is available
-            for the given operand types.
+        x: Input scalar or vector with dtype float16, bfloat16, or float32.
+        flush_to_zero (const bool): Defaults to False. If True,
+            flush subnormal inputs and results to sign-preserving zero.
+            True is supported only for float32; float16 and bfloat16
+            require False.
+
+    Accuracy:
+        Float32 maximum absolute error is ``2**-20.5`` on [-2*pi, 2*pi]
+        and ``2**-14.7`` on [-100*pi, 100*pi]. Outside this range,
+        only best effort is specified. For half types these bounds apply
+        before RN narrowing, which adds rounding error in the result dtype.
+    """
+    ...
+
+
+@simt_stub
+def cos(x, /):
+    """Compute the cosine of ``x`` in radians with CUDA C++ math accuracy.
+
+    Args:
+        x: Input scalar or vector with dtype float16, bfloat16, float32,
+            or float64.
+
+    Accuracy:
+        Results are not guaranteed to be correctly rounded.
+        See the `CUDA math accuracy table
+        <https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html#trigonometric-functions>`_.
+    """
+    ...
+
+
+@simt_stub
+def cos_fast(x, /, *, flush_to_zero=False):
+    """Compute the cosine of ``x`` in radians with fast approximation.
+
+    Args:
+        x: Input scalar or vector with dtype float16, bfloat16, or float32.
+        flush_to_zero (const bool): Defaults to False. If True,
+            flush subnormal inputs and results to sign-preserving zero.
+            True is supported only for float32; float16 and bfloat16
+            require False.
+
+    Accuracy:
+        Float32 maximum absolute error is ``2**-20.4`` on [-2*pi, 2*pi]
+        and ``2**-14.7`` on [-100*pi, 100*pi]. Outside this range,
+        only best effort is specified. For half types these bounds apply
+        before RN narrowing, which adds rounding error in the result dtype.
     """
     ...
 
@@ -304,31 +354,97 @@ def sincos(x, /, *, approx=False):
 
 
 @simt_stub
-def tan(x, /, *, approx=False):
-    """Compute the tangent of ``x``.
+def tan(x, /):
+    """Compute the tangent of ``x`` in radians with CUDA C++ math accuracy.
 
     Args:
-        approx: Whether to use an approximate implementation if one is available
-            for the given operand types.
+        x: Input scalar or vector with dtype float16, bfloat16, float32,
+            or float64.
+
+    Accuracy:
+        Results are not guaranteed to be correctly rounded.
+        See the `CUDA math accuracy table
+        <https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html#trigonometric-functions>`_.
+    """
+    ...
+
+
+@simt_stub
+def tan_fast(x, /):
+    """Compute the tangent of ``x`` in radians with fast approximation.
+
+    Args:
+        x: Input scalar or vector with dtype float16, bfloat16, or float32.
+
+    Accuracy:
+        Follows CUDA's fast tangent approximation. Accuracy degrades near
+        poles and for large arguments; correct rounding is not guaranteed.
     """
     ...
 
 
 @simt_stub
 def sinh(x, /):
-    """Compute the hyperbolic sine of ``x``."""
+    """Compute the hyperbolic sine of ``x`` with CUDA C++ math accuracy.
+
+    Args:
+        x: Input scalar or vector with dtype float16, bfloat16, float32,
+            or float64.
+
+    Accuracy:
+        Results are not guaranteed to be correctly rounded.
+        See the `CUDA math accuracy table
+        <https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html#hyperbolic-functions>`_.
+    """
     ...
 
 
 @simt_stub
 def cosh(x, /):
-    """Compute the hyperbolic cosine of ``x``."""
+    """Compute the hyperbolic cosine of ``x`` with CUDA C++ math accuracy.
+
+    Args:
+        x: Input scalar or vector with dtype float16, bfloat16, float32,
+            or float64.
+
+    Accuracy:
+        Results are not guaranteed to be correctly rounded.
+        See the `CUDA math accuracy table
+        <https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html#hyperbolic-functions>`_.
+    """
     ...
 
 
 @simt_stub
 def tanh(x, /):
-    """Compute the hyperbolic tangent of ``x``."""
+    """Compute the hyperbolic tangent of ``x`` with CUDA C++ math accuracy.
+
+    Args:
+        x: Input scalar or vector with dtype float16, bfloat16, float32,
+            or float64.
+
+    Accuracy:
+        Results are not guaranteed to be correctly rounded.
+        See the `CUDA math accuracy table
+        <https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html#hyperbolic-functions>`_.
+    """
+    ...
+
+
+@simt_stub
+def tanh_fast(x, /):
+    """Compute the hyperbolic tangent of ``x`` with native fast approximation.
+
+    Args:
+        x: Input scalar or vector with dtype float16, bfloat16, or float32.
+            float16/float32 require SM75 or newer; bfloat16 requires SM90
+            or newer.
+
+    Accuracy:
+        Float32 has maximum relative error ``2**-11``. Float16 and bfloat16
+        have maximum absolute errors ``2**-10.987`` and ``2**-8``, respectively.
+        Subnormal inputs and results are supported.
+    """
     ...
 
 
@@ -647,12 +763,16 @@ __all__ = (
     "exp2_fast",
     "where",
     "sin",
+    "sin_fast",
     "cos",
+    "cos_fast",
     "sincos",
     "tan",
+    "tan_fast",
     "sinh",
     "cosh",
     "tanh",
+    "tanh_fast",
     "sqrt",
     "sqrt_fast",
     "rsqrt",

@@ -131,7 +131,8 @@ class MathUnaryOperation(Operation, opcode="math_unary"):
         )
         from cuda.lang._passes.ir2llvm import libdevice_math
 
-        if self.fn not in ("exp", "exp2", "log", "log2", "sqrt", "reciprocal", "rsqrt"):
+        if self.fn not in ("exp", "exp2", "log", "log2", "sqrt", "reciprocal", "rsqrt",
+                           "sin", "cos", "tan", "sinh", "cosh", "tanh"):
             return NotImplemented
         dtype = self.x.get_type().tensor_dtype()
         if dtype in (datatype.float16, datatype.bfloat16):
@@ -175,10 +176,6 @@ class MathUnaryOperation(Operation, opcode="math_unary"):
                 return call_intrinsic(llvm.abs, x, loosely_typed_const(False))
             case "abs" if is_float(input_dtype):
                 return libdevice_math("fabs", input_dtype, x)
-            case "tanh" | "cosh" | "sinh":
-                return libdevice_math(self.fn, input_dtype, x)
-            case "sin" | "cos" | "tan":
-                return libdevice_math(self.fn, input_dtype, x, fast=self.fast)
             case "sincos":
                 return libdevice_sincos(x, input_dtype, fast=self.fast)
 

@@ -44,20 +44,8 @@ UNSIGNED_INT_TYPES = datatype.unsigned_integral_dtypes
 
 UNARY_FLOAT_OPS = (
     (device_math.ceil, host_math.ceil),
-    (device_math.sin, host_math.sin),
-    (device_math.cos, host_math.cos),
-    (device_math.tan, host_math.tan),
-    (device_math.sinh, host_math.sinh),
-    (device_math.cosh, host_math.cosh),
-    (device_math.tanh, host_math.tanh),
     (device_math.floor, host_math.floor),
     (device_math.abs, builtins.abs),
-)
-
-APPROX_UNARY_MATH_OPS = (
-    (device_math.sin, "math.sin", "__nv{approx}_sinf"),
-    (device_math.cos, "math.cos", "__nv{approx}_cosf"),
-    (device_math.tan, "math.tan", "__nv{approx}_tanf"),
 )
 
 BINARY_FLOAT_OPS = ((device_math.atan2, host_math.atan2),)
@@ -200,33 +188,6 @@ def test_math_unary_float(dtype, device_op, host_op):
     out = torch.tensor([0.0], dtype=torch_dt, device="cuda:0")
     cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (inp, out))
     assert out[0].item() == approx_float(expected, dtype)
-
-
-@pytest.mark.parametrize(
-    "device_op, op_name, libdevice_name_template", APPROX_UNARY_MATH_OPS
-)
-@pytest.mark.parametrize("approx", (False, True))
-@pytest.mark.parametrize("vector", (False, True))
-def test_math_unary_approx_fastmath(
-    device_op, op_name, libdevice_name_template, approx, vector
-):
-    def kernel(inp, out):
-        if vector:
-            value = inp.pointer().load(count=2)
-            out.pointer().store(device_op(value, approx=approx))
-        else:
-            out[0] = device_op(inp[0], approx=approx)
-
-    count = 2 if vector else 1
-    inp = make_symbolic_tensor([count], datatype.float32)
-    out = make_symbolic_tensor([count], datatype.float32)
-    approx_suffix = "_fast" if approx else ""
-    libdevice_name = libdevice_name_template.format(approx=approx_suffix)
-    compile_kernel(
-        kernel,
-        signature=KernelSignature([inp, out]),
-        assert_in_nvvm=f"call float @{libdevice_name}(",
-    )
 
 
 @pytest.mark.parametrize("approx", (False, True))
@@ -1439,7 +1400,7 @@ def test_type_error():
 
     with pytest.raises(
         TypeCheckingError,
-        match="Expected scalar or vector to satisfy constraint is_float but got int32",
+        match="Expected scalar or vector to satisfy constraint is_unrestricted_float but got int32",
     ):
         cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, ())
 

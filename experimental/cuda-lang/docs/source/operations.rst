@@ -203,12 +203,16 @@ Math
     rsqrt
     rsqrt_fast
     sin
+    sin_fast
     cos
+    cos_fast
     sincos
     tan
+    tan_fast
     sinh
     cosh
     tanh
+    tanh_fast
     atan2
     isnan
     isinf
