@@ -68,7 +68,8 @@ endif()
 
 
 
-find_package(Python REQUIRED COMPONENTS Interpreter Development)
+find_package(Python REQUIRED COMPONENTS Interpreter Development.Module
+                    OPTIONAL_COMPONENTS Development.Embed)
 find_package(CUDAToolkit REQUIRED)
 
 add_custom_target(devinstall

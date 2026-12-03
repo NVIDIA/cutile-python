@@ -118,43 +118,47 @@ if (APPLE)
 endif()
 
 
-# Link another shared library with --no-undefined to make sure we don't have any unresolved symbols.
+if (NOT Python_Development.Embed_FOUND)
+    message(STATUS "No libpython found: skipping the --no-undefined link check and the C++ tests")
+else()
+    # Link another shared library with --no-undefined to make sure we don't have any unresolved symbols.
 
-if (ENABLE_ASAN)
-    set(asan_library asan)
-endif()
-
-add_library(_cext_shared SHARED module.cpp)
-target_link_libraries(_cext_shared _cext_static ${Python_LIBRARIES} ${asan_library})
-target_compile_options(_cext_shared PUBLIC ${cext_compile_flags} ${nostdlib_flags})
-target_include_directories(_cext_shared PRIVATE ${cext_include_dirs})
-target_link_options(_cext_shared PUBLIC ${cext_link_flags} ${nostdlib_flags} -Wl,--no-undefined)
-
-# Tests
-function(add_test_executable)
-    if (ARGC LESS 1)
-        message(FATAL_ERROR "add_test_executable() needs at least one argument (executable name)")
+    if (ENABLE_ASAN)
+        set(asan_library asan)
     endif()
-    set(name ${ARGV0})
-    list(REMOVE_AT ARGV 0)
-    add_executable(${name} ${ARGV})
 
-    target_compile_options(${name} PUBLIC ${cext_compile_flags} ${test_coverage_options})
-    target_include_directories(${name} PRIVATE ${cext_include_dirs})
-    target_link_libraries(${name} PRIVATE ${Python_LIBRARIES})
-    target_link_options(${name} PRIVATE ${test_coverage_options})
+    add_library(_cext_shared SHARED module.cpp)
+    target_link_libraries(_cext_shared _cext_static ${Python_LIBRARIES} ${asan_library})
+    target_compile_options(_cext_shared PUBLIC ${cext_compile_flags} ${nostdlib_flags})
+    target_include_directories(_cext_shared PRIVATE ${cext_include_dirs})
+    target_link_options(_cext_shared PUBLIC ${cext_link_flags} ${nostdlib_flags} -Wl,--no-undefined)
 
-    add_test(NAME ${name} COMMAND ${name})
-endfunction()
+    # Tests
+    function(add_test_executable)
+        if (ARGC LESS 1)
+            message(FATAL_ERROR "add_test_executable() needs at least one argument (executable name)")
+        endif()
+        set(name ${ARGV0})
+        list(REMOVE_AT ARGV 0)
+        add_executable(${name} ${ARGV})
+
+        target_compile_options(${name} PUBLIC ${cext_compile_flags} ${test_coverage_options})
+        target_include_directories(${name} PRIVATE ${cext_include_dirs})
+        target_link_libraries(${name} PRIVATE ${Python_LIBRARIES})
+        target_link_options(${name} PRIVATE ${test_coverage_options})
+
+        add_test(NAME ${name} COMMAND ${name})
+    endfunction()
 
 
-add_test_executable(test_stream_buffer
-    test/test_stream_buffer.cpp cuda_loader.cpp cuda_helper.cpp memory.cpp py.cpp)
+    add_test_executable(test_stream_buffer
+        test/test_stream_buffer.cpp cuda_loader.cpp cuda_helper.cpp memory.cpp py.cpp)
 
-add_test_executable(test_hash_map test/test_hash_map.cpp memory.cpp)
+    add_test_executable(test_hash_map test/test_hash_map.cpp memory.cpp)
 
-add_test_executable(test_vec test/test_vec.cpp memory.cpp)
+    add_test_executable(test_vec test/test_vec.cpp memory.cpp)
 
-add_test_executable(test_paged_table test/test_paged_table.cpp memory.cpp)
+    add_test_executable(test_paged_table test/test_paged_table.cpp memory.cpp)
 
-add_test_executable(test_string_builder test/test_string_builder.cpp memory.cpp py.cpp)
+    add_test_executable(test_string_builder test/test_string_builder.cpp memory.cpp py.cpp)
+endif()
