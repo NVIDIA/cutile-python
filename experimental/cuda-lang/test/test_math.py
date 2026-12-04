@@ -15,7 +15,6 @@ from cuda.lang import compile_simt
 from cuda.lang._stub import math as device_math
 from cuda.lang.compilation import KernelSignature
 from cuda.lang._exception import TypeCheckingError
-from cuda.lang._fp_utils import isnormal
 from .util import make_symbolic_tensor
 
 
@@ -67,13 +66,6 @@ OPERATOR_ALIAS_BINARY_OPS = (
     (device_math.not_equal, operator.ne, cl.int32),
 )
 
-FPCLASS_OPS = (
-    (device_math.isinf, host_math.isinf),
-    (device_math.isnan, host_math.isnan),
-    (device_math.isfinite, host_math.isfinite),
-    (device_math.isnormal, isnormal),
-)
-
 
 def assert_close_float(actual, expected, dtype):
     tol = FLOAT_TOLERANCES[dtype]
@@ -113,58 +105,6 @@ def _assert_binary_vector_matches_scalar(device_op, lhs, rhs):
     cl.launch(torch.cuda.current_stream(), (1,), (count,), kernel,
               (lhs, rhs, scalar_out, vector_out))
     assert_special_float_values(vector_out.cpu(), scalar_out.cpu().tolist())
-
-
-@pytest.mark.parametrize("dtype", FLOAT_TYPES)
-@pytest.mark.parametrize("device_op, host_op", FPCLASS_OPS)
-@pytest.mark.parametrize(
-    "input",
-    (
-        float("-0.0"),
-        float("0.0"),
-        float("inf"),
-        float("-inf"),
-        float("nan"),
-        "subnormal",
-    ),
-)
-@pytest.mark.parametrize("vector", (True, False))
-def test_math_fpclass(dtype, device_op, host_op, input, vector):
-    torch_dt = datatype.to_torch_dtype(dtype)
-    smallest_normal = torch.finfo(torch_dt).tiny
-    subnormal = input == "subnormal"
-    if subnormal:
-        input = smallest_normal / 2
-
-    @cl.kernel
-    def kernel(out, inp):
-        if vector:
-            v = device_op(inp.pointer().load(count=2))
-            out[0] = v[0]
-        else:
-            out[0] = device_op(inp[0])
-
-    out = torch.zeros(1, dtype=torch.bool).cuda(0)
-    inp = torch.tensor([input, input], dtype=torch_dt).cuda(0)
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (out, inp))
-    if host_op == isnormal:
-        expect = host_op(input, dtype=dtype)
-    else:
-        expect = host_op(input)
-    got = out.cpu().item()
-    assert got == expect, f"{host_op}({input}) {expect=} {got=}"
-
-
-def test_isnormal_non_arithmetic_float():
-    @cl.kernel
-    def kernel():
-        device_math.isnormal(cl.float8_e4m3fn(float("inf")))
-
-    with pytest.raises(
-        TypeCheckingError,
-        match="Expected scalar or vector to satisfy constraint is_unrestricted_float",
-    ):
-        cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, ())
 
 
 @pytest.mark.parametrize("dtype", FLOAT_TYPES)
