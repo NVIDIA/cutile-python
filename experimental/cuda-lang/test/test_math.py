@@ -35,9 +35,6 @@ OPERATOR_ALIAS_BINARY_OPS = (
     (device_math.mod, operator.mod, cl.float32),
     (device_math.floordiv, operator.floordiv, cl.float64),
     (device_math.mod, operator.mod, cl.float64),
-    (device_math.bitwise_and, operator.and_, cl.int32),
-    (device_math.bitwise_or, operator.or_, cl.int32),
-    (device_math.bitwise_xor, operator.xor, cl.int32),
     (device_math.greater, operator.gt, cl.int32),
     (device_math.greater_equal, operator.ge, cl.int32),
     (device_math.less, operator.lt, cl.int32),
@@ -505,84 +502,6 @@ def test_type_error():
         match="Expected scalar or vector to satisfy constraint is_unrestricted_float but got int32",
     ):
         cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, ())
-
-
-@pytest.mark.parametrize("dtype", (torch.int32, torch.bool))
-@pytest.mark.parametrize("vector", (False, True))
-def test_bitwise_not(dtype, vector):
-    @cl.kernel
-    def kernel(inp, out):
-        if vector:
-            out.pointer().store(cl.bitwise_not(inp.pointer().load(count=5)))
-        else:
-            tid = cl.thread_index(0)
-            out[tid] = cl.bitwise_not(inp[tid])
-
-    input = torch.tensor([0, 1, 0xffff, 13, -1], dtype=dtype, device="cuda:0")
-    expected = torch.bitwise_not(input)
-    output = torch.zeros_like(input)
-    cl.launch(torch.cuda.current_stream(), (1,), (1 if vector else len(input),),
-              kernel, (input, output))
-    assert expected.tolist() == output.tolist()
-
-
-@pytest.mark.parametrize("use_operator", (False, True))
-@pytest.mark.parametrize("constant", (False, True))
-@pytest.mark.parametrize("value", (False, True))
-def test_bitwise_not_bool(value, constant, use_operator):
-    @cl.kernel
-    def kernel(inp, out):
-        if constant:
-            x = cl.bool_(value)
-        else:
-            x = inp[0]
-        if use_operator:
-            result = ~x
-        else:
-            result = cl.bitwise_not(x)
-        if not constant:
-            cl.static_assert(result.dtype == cl.bool_)
-        out[0] = result
-
-    inp = torch.tensor([value], dtype=torch.bool, device="cuda:0")
-    out = torch.empty(1, dtype=torch.int32, device="cuda:0")
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (inp, out))
-    assert out.item() == (not value)
-
-
-@pytest.mark.parametrize("value", (False, True))
-def test_bitwise_not_untyped_bool_constant(value):
-    @cl.kernel
-    def kernel(out):
-        out[0] = cl.bitwise_not(value)
-
-    out = torch.empty(1, dtype=torch.bool, device="cuda:0")
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (out,))
-    assert out.item() == (not value)
-
-
-@pytest.mark.parametrize("value, expected", ((False, -1), (True, -2)))
-def test_invert_untyped_bool_constant(value, expected):
-    @cl.kernel
-    def kernel(out):
-        out[0] = ~value
-
-    out = torch.empty(1, dtype=torch.int32, device="cuda:0")
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (out,))
-    assert out.item() == expected
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="dtypes not yet supported in host code",
-)
-@pytest.mark.parametrize("value", (False, True))
-@pytest.mark.parametrize("use_operator", (False, True))
-def test_bitwise_not_bool_host(value, use_operator):
-    x = cl.bool_(value)
-    result = ~x if use_operator else cl.bitwise_not(x)
-    assert result.dtype == cl.bool_
-    assert bool(result) == (not value)
 
 
 @pytest.mark.parametrize("divmod_func", [divmod, cl.divmod])

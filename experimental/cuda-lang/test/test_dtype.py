@@ -112,3 +112,16 @@ def test_pointer_dtype_bitwidth(memory_space, bitwidth):
         cl.static_assert(dtype.bitwidth == bitwidth)
 
     compile_kernel(kernel)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="dtypes not yet supported in host code",
+)
+@pytest.mark.parametrize("value", (False, True))
+@pytest.mark.parametrize("use_operator", (False, True))
+def test_bitwise_not_bool_host(value, use_operator):
+    x = cl.bool_(value)
+    result = ~x if use_operator else cl.bitwise_not(x)
+    assert result.dtype == cl.bool_
+    assert bool(result) == (not value)
