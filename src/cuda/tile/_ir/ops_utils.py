@@ -371,7 +371,11 @@ def promote_types(t1: TensorLikeTy | LooselyTypedScalar,
     dtype_1 = t1 if isinstance(t1, LooselyTypedScalar) else t1.tensor_dtype()
     dtype_2 = t2 if isinstance(t2, LooselyTypedScalar) else t2.tensor_dtype()
     dtype = promote_dtypes(dtype_1, dtype_2, force_float)
-    shape = broadcast_shapes2(t1.tensor_shape(), t2.tensor_shape())
+    s1, s2 = t1.tensor_shape(), t2.tensor_shape()
+    try:
+        shape = broadcast_shapes2(s1, s2)
+    except BroadcastError:
+        raise TileTypeError(f"Shapes {s1} and {s2} are not broadcastable")
     return typing_hooks.get_tensor_like_type(dtype, shape)
 
 
