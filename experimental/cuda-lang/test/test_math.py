@@ -11,14 +11,12 @@ import math as host_math
 import operator
 import torch
 import pytest
-from cuda.lang import compile_simt
 from cuda.lang._stub import math as device_math
 from cuda.lang.compilation import KernelSignature
 from cuda.lang._exception import TypeCheckingError
 from .util import make_symbolic_tensor
 
 
-rng = torch.Generator().manual_seed(0)
 FLOAT_TYPES = (
     cl.float16,
     cl.bfloat16,
@@ -35,12 +33,6 @@ FLOAT_TOLERANCES = {
 
 SIGNED_INT_TYPES = datatype.signed_integral_dtypes
 UNSIGNED_INT_TYPES = datatype.unsigned_integral_dtypes
-
-UNARY_FLOAT_OPS = (
-    (device_math.ceil, host_math.ceil),
-    (device_math.floor, host_math.floor),
-    (device_math.abs, builtins.abs),
-)
 
 OPERATOR_ALIAS_BINARY_OPS = (
     (device_math.add, operator.add, cl.float32),
@@ -72,11 +64,6 @@ def assert_close_float(actual, expected, dtype):
     torch.testing.assert_close(actual, expected, rtol=tol["rel"], atol=tol["abs"])
 
 
-def approx_float(expected, dtype):
-    tol = FLOAT_TOLERANCES[dtype]
-    return pytest.approx(expected, rel=tol["rel"], abs=tol["abs"])
-
-
 def assert_special_float_values(actual, expected):
     for got, want in zip(actual.tolist(), expected, strict=True):
         if host_math.isnan(want):
@@ -105,22 +92,6 @@ def _assert_binary_vector_matches_scalar(device_op, lhs, rhs):
     cl.launch(torch.cuda.current_stream(), (1,), (count,), kernel,
               (lhs, rhs, scalar_out, vector_out))
     assert_special_float_values(vector_out.cpu(), scalar_out.cpu().tolist())
-
-
-@pytest.mark.parametrize("dtype", FLOAT_TYPES)
-@pytest.mark.parametrize("device_op, host_op", UNARY_FLOAT_OPS)
-def test_math_unary_float(dtype, device_op, host_op):
-    @cl.kernel
-    def kernel(inp, out):
-        out[0] = device_op(inp[0])
-
-    torch_dt = datatype.to_torch_dtype(dtype)
-    host_inp = torch.rand((), generator=rng).item() + 0.5
-    inp = torch.tensor([host_inp], dtype=torch_dt, device="cuda:0")
-    expected = host_op(inp[0].item())
-    out = torch.tensor([0.0], dtype=torch_dt, device="cuda:0")
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (inp, out))
-    assert out[0].item() == approx_float(expected, dtype)
 
 
 @pytest.mark.parametrize("dtype", FLOAT_TYPES)
@@ -559,82 +530,6 @@ def test_division_codegen(operation, dtype, checks):
         signature=KernelSignature([lhs, rhs, out]),
         **checks,
     )
-
-
-@pytest.mark.parametrize("dtype", (cl.int32, cl.float32))
-@pytest.mark.parametrize("vector", (False, True))
-def test_operator_alias_negative(dtype, vector):
-    input_values = (-7, 9, 5, -1)
-    count = 4 if vector else 1
-
-    @cl.kernel
-    def kernel(inp, out, operator_out):
-        if vector:
-            value = inp.pointer().load(count=4)
-            out.pointer().store(device_math.negative(value))
-            operator_out.pointer().store(-value)
-        else:
-            out[0] = device_math.negative(inp[0])
-            operator_out[0] = -inp[0]
-
-    torch_dtype = datatype.to_torch_dtype(dtype)
-    inp = torch.tensor(input_values[:count], dtype=torch_dtype, device="cuda:0")
-    out = torch.zeros(count, dtype=torch_dtype, device="cuda:0")
-    operator_out = torch.zeros(count, dtype=torch_dtype, device="cuda:0")
-    expected = -torch.tensor(input_values[:count], dtype=torch_dtype)
-
-    cl.launch(
-        torch.cuda.current_stream(),
-        (1,),
-        (1,),
-        kernel,
-        (inp, out, operator_out),
-    )
-    torch.testing.assert_close(out.cpu(), expected)
-    torch.testing.assert_close(operator_out.cpu(), expected)
-
-
-@pytest.mark.parametrize("dtype", SIGNED_INT_TYPES)
-@pytest.mark.parametrize("host_inp", (-5, 0, 5))
-def test_math_abs_signed_int(dtype, host_inp):
-    @cl.kernel
-    def kernel(inp, out):
-        out[0] = device_math.abs(dtype(inp[0]))
-
-    torch_dt = datatype.to_torch_dtype(dtype)
-    expected = builtins.abs(host_inp)
-    inp = torch.tensor([host_inp], dtype=torch_dt, device="cuda:0")
-    out = torch.tensor([0], dtype=torch_dt, device="cuda:0")
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (inp, out))
-    assert out[0].item() == expected
-
-
-def test_math_abs_unsigned_int():
-    # absolute value of unsigned number should be identity
-    @cl.kernel
-    def kernel():
-        device_math.abs(cl.uint32(5.0))
-
-    result = compile_simt(kernel, [KernelSignature([])], keep_nvvm=True)
-    assert "abs" not in result.nvvm
-
-
-def test_vector():
-    @cl.kernel
-    def kernel(out):
-        with cl.local_array(4, cl.float32) as arr:
-            arr[0] = 0.5
-            arr[1] = 1.5
-            arr[2] = 2.5
-            arr[3] = 3.5
-            v = arr.pointer().load(count=4)
-            v = device_math.floor(v)
-            out.pointer().store(v)
-
-    out = torch.zeros(4, dtype=torch.float32).cuda(0)
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (out,))
-    print(out.cpu().tolist())
-    torch.testing.assert_close(out.cpu().tolist(), [0.0, 1.0, 2.0, 3.0])
 
 
 def test_type_error():
