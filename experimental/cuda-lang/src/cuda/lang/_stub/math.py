@@ -263,7 +263,17 @@ def floordiv(x, y, /):
 
 @simt_stub(static_eval_ok=True, compiled_host=True)
 def mod(x, y, /):
-    """Compute ``x % y``."""
+    """Compute ``x % y`` using Python modulo semantics.
+
+    For integer inputs, prefer :func:`integer_remainder` when C-style
+    truncating remainder is desired, or when ``x >= 0`` and ``y > 0`` so
+    both operations agree. It can avoid the extra sign-correction work
+    required by Python modulo.
+
+    A nonzero integer result has the sign of ``y`` for ``mod`` and the sign
+    of ``x`` for ``integer_remainder``. For example, ``mod(-5, 3) == 1``,
+    while ``integer_remainder(-5, 3) == -2``.
+    """
     ...
 
 

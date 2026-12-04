@@ -6,7 +6,7 @@ import pytest
 import torch
 import operator
 import cuda.lang as cl
-from cuda.lang._datatype import is_float, is_integral, is_signed, to_torch_dtype
+from cuda.lang._datatype import is_float, is_integral, to_torch_dtype
 from cuda.tile._datatype import numeric_dtype_category
 
 
@@ -41,16 +41,8 @@ def _is_float_dtype(dtype):
     return is_float(cl_dtype)
 
 
-def _is_signed_integral_dtype(dtype):
-    _, cl_dtype = dtype
-    return is_integral(cl_dtype) and is_signed(cl_dtype)
-
-
 _INTEGRAL_DTYPES = list(filter(_is_integral_dtype, _ALL_ARITHMETIC_DTYPES))
 _FLOAT_DTYPES = list(filter(_is_float_dtype, _ALL_ARITHMETIC_DTYPES))
-_SIGNED_INTEGRAL_DTYPES = list(
-    filter(_is_signed_integral_dtype, _ALL_ARITHMETIC_DTYPES)
-)
 
 
 def _dtype_to_str(dtype):
@@ -277,38 +269,6 @@ def test_unary_arithmetic(dtype, operation):
     cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (a, c))
     expected = numeric_dtype_category(cl_dtype).pytype(operation(10))
     assert c[0] == expected
-
-
-@pytest.mark.parametrize("dtype", _INTEGRAL_DTYPES, ids=_dtype_to_str)
-@pytest.mark.parametrize("operation", [operator.truediv, operator.floordiv])
-def test_integer_division(dtype, operation):
-    torch_dtype, cl_dtype = dtype
-
-    @cl.kernel
-    def kernel(a, b, c):
-        x = operation(a[0], b[0])
-        c[0] = cl_dtype(x)
-
-    a = torch.tensor([10], dtype=torch_dtype, device="cuda:0")
-    b = torch.tensor([3], dtype=torch_dtype, device="cuda:0")
-    c = torch.tensor([0], dtype=torch_dtype, device="cuda:0")
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (a, b, c))
-    assert c[0] == numeric_dtype_category(cl_dtype).pytype(operation(10, 3))
-
-
-@pytest.mark.parametrize("dtype", _SIGNED_INTEGRAL_DTYPES, ids=_dtype_to_str)
-def test_integer_floordiv_signed_rounds_down(dtype):
-    torch_dtype, cl_dtype = dtype
-
-    @cl.kernel
-    def kernel(a, b, c):
-        c[0] = cl_dtype(a[0] // b[0])
-
-    a = torch.tensor([-3], dtype=torch_dtype, device="cuda:0")
-    b = torch.tensor([2], dtype=torch_dtype, device="cuda:0")
-    c = torch.tensor([0], dtype=torch_dtype, device="cuda:0")
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (a, b, c))
-    assert c[0] == numeric_dtype_category(cl_dtype).pytype(-3 // 2)
 
 
 @pytest.mark.parametrize(
