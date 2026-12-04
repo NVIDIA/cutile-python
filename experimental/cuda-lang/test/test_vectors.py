@@ -329,6 +329,35 @@ def test_pointer_vector_arithmetic(operation, dtype, lhs_values, rhs_values):
     torch.testing.assert_close(out.cpu(), expected)
 
 
+@pytest.mark.parametrize("dtype", [cl.float16, cl.bfloat16, cl.float32, cl.float64], ids=str)
+@pytest.mark.parametrize("length", [3, 4])
+def test_fma_vector_is_fused(dtype, length):
+    @cl.kernel
+    def kernel(x, y, z, output):
+        a = x.pointer().load(count=length)
+        b = y.pointer().load(count=length)
+        c = z.pointer().load(count=length)
+        result = cl.fma(a, b, c)
+        cl.static_assert(result.dtype == dtype)
+        output.pointer().store(result)
+
+    torch_dtype = to_torch_dtype(dtype)
+    delta = 32 * torch.finfo(torch_dtype).eps
+    # (32 + delta) * (32 - delta) - 1024 is exactly -delta**2.
+    # Separate multiply/add rounds the product to 1024 and incorrectly returns zero.
+    # Alternating signs also distinguish lanes in the packed pair and scalar tail.
+    signs = [1, -1, 1, -1][:length]
+    x = torch.full((length,), 32 + delta, dtype=torch_dtype, device="cuda")
+    y = torch.tensor([sign * (32 - delta) for sign in signs],
+                     dtype=torch_dtype, device="cuda")
+    z = torch.tensor([-sign * 1024 for sign in signs], dtype=torch_dtype, device="cuda")
+    output = torch.empty_like(x)
+    expected = torch.tensor([-sign * delta**2 for sign in signs],
+                            dtype=torch_dtype, device="cuda")
+    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (x, y, z, output))
+    torch.testing.assert_close(output, expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize(
     "lhs_values,rhs_values",
     [((9, 10, 11, 12), (2, 3, 4, 5))],

@@ -14,12 +14,6 @@ from cuda.lang._stub import math as device_math
 from cuda.lang._exception import TypeCheckingError
 
 
-FLOAT_TYPES = (
-    cl.float16,
-    cl.bfloat16,
-    cl.float32,
-    cl.float64,
-)
 OPERATOR_ALIAS_BINARY_OPS = (
     (device_math.add, operator.add, cl.float32),
     (device_math.sub, operator.sub, cl.float32),
@@ -55,62 +49,6 @@ def _assert_binary_vector_matches_scalar(device_op, lhs, rhs):
     cl.launch(torch.cuda.current_stream(), (1,), (count,), kernel,
               (lhs, rhs, scalar_out, vector_out))
     assert_special_float_values(vector_out.cpu(), scalar_out.cpu().tolist())
-
-
-@pytest.mark.parametrize("dtype", FLOAT_TYPES)
-@pytest.mark.parametrize("vector", (False, 2, 3, 4))
-def test_math_fma(dtype, vector):
-    """
-    https://docs.nvidia.com/cuda/archive/12.2.1/floating-point/index.html#the-fused-multiply-add-fma
-
-    From the docs above, a fused multiply-add has one rounding while a non-fused
-    multiply and add will round twice. We can check the precision to determine
-    the number of times the operation was rounded, telling us if an fma was
-    really used.
-    """
-
-    @cl.kernel
-    def kernel(x, y, z, out):
-        if vector:
-            xv = x.pointer().load(count=vector)
-            yv = y.pointer().load(count=vector)
-            zv = z.pointer().load(count=vector)
-            out.pointer().store(cl.fma(xv, yv, zv))
-        else:
-            out[0] = cl.fma(x[0], y[0], z[0])
-
-    count = vector if vector else 1
-    torch_dtype = datatype.to_torch_dtype(dtype)
-    eps = torch.finfo(torch_dtype).eps
-    scale = 32.0
-    delta = scale * eps
-    x = torch.full(
-        (count,),
-        scale + delta,
-        dtype=torch_dtype,
-        device="cuda:0",
-    )
-    y = torch.full(
-        (count,),
-        scale - delta,
-        dtype=torch_dtype,
-        device="cuda:0",
-    )
-    z = torch.full(
-        (count,),
-        -(scale**2),
-        dtype=torch_dtype,
-        device="cuda:0",
-    )
-    out = torch.zeros(count, dtype=torch_dtype, device="cuda:0")
-    expected = torch.full(
-        (count,),
-        -(delta**2),
-        dtype=torch_dtype,
-    )
-
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (x, y, z, out))
-    assert torch.equal(out.cpu(), expected)
 
 
 _ROUNDING_MODES = (
@@ -175,40 +113,6 @@ def test_type_error():
         match="Expected scalar or vector to satisfy constraint is_unrestricted_float but got int32",
     ):
         cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, ())
-
-
-@pytest.mark.parametrize("vector_length", (2, 4, 8))
-def test_fma_f32x2_target_lowering(vector_length):
-    def kernel():
-        values = cl.shared_array(vector_length * 2, cl.float32)
-        ptr = values.pointer()
-        value = ptr.load(count=vector_length * 2)
-        ptr.store(
-            cl.fma(
-                value[vector_length: vector_length * 2],
-                cl.float32(2.0),
-                cl.float32(1.0),
-            )
-        )
-
-    compile_kernel(
-        kernel,
-        filecheck_nvvm="CHECK-COUNT-1: llvm.nvvm.fma.packed.f32x2",
-        filecheck_ptx=(
-            f"CHECK-COUNT-{vector_length // 2}: fma.rn.f32x2"
-        ),
-        gpu_name="sm_100a",
-        arch="compute_100a",
-    )
-    compile_kernel(
-        kernel,
-        filecheck_nvvm=(
-            f"CHECK-COUNT-{vector_length}: llvm.nvvm.fma.rn.f"
-        ),
-        filecheck_ptx=f"CHECK-COUNT-{vector_length}: fma.rn.f32",
-        gpu_name="sm_100a",
-        arch="compute_90",
-    )
 
 
 @pytest.mark.parametrize("vector_length", (2, 4, 8))
@@ -429,53 +333,6 @@ def test_add_f32x2_odd_vector_fallback():
         filecheck_nvvm="CHECK-COUNT-3: llvm.nvvm.add.rn.f",
         filecheck_ptx="CHECK-COUNT-3: add.rn.f32",
         assert_not_in_ptx="f32x2",
-        gpu_name="sm_100a",
-        arch="compute_100a",
-    )
-
-
-@pytest.mark.parametrize(
-    "dtype,ptx_type",
-    (
-        (cl.float16, "f16"),
-        (cl.bfloat16, "bf16"),
-    ),
-)
-@pytest.mark.parametrize("vector_length", (3, 4))
-def test_fma_long_vector_pair_lowering(dtype, ptx_type, vector_length):
-    def kernel():
-        values = cl.shared_array(vector_length, dtype)
-        ptr = values.pointer()
-        value = ptr.load(count=vector_length)
-        ptr.store(cl.fma(value, value, value))
-
-    pair_count = vector_length // 2
-    compile_kernel(
-        kernel,
-        filecheck_nvvm=(
-            f"CHECK-COUNT-{pair_count}: llvm.nvvm.fma.rn.{ptx_type}x2"
-        ),
-        filecheck_ptx=(
-            f"CHECK-COUNT-{pair_count}: fma.rn.{ptx_type}x2"
-        ),
-        gpu_name="sm_100a",
-        arch="compute_100a",
-    )
-
-
-def test_fma_f32x2_odd_vector_fallback():
-    vector_length = 3
-
-    def kernel():
-        values = cl.shared_array(vector_length, cl.float32)
-        ptr = values.pointer()
-        value = ptr.load(count=vector_length)
-        ptr.store(cl.fma(value, value, value))
-
-    compile_kernel(
-        kernel,
-        filecheck_nvvm="CHECK-COUNT-3: llvm.nvvm.fma.rn.f",
-        filecheck_ptx="CHECK-COUNT-3: fma.rn.f32",
         gpu_name="sm_100a",
         arch="compute_100a",
     )

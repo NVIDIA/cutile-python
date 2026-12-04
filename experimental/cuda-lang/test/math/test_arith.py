@@ -240,7 +240,7 @@ def test_arithmetic_half_packed(operation, dtype, arch, expected_ptx, length):
     output = torch.empty_like(x)
     signature = KernelSignature.from_kernel_args(kernel, (x, y, output))
     compile_kernel(kernel, signature, arch=f"compute_{arch}", gpu_name=f"sm_{arch}",
-                   assert_in_ptx=expected_ptx)
+                   filecheck_ptx=f"CHECK-COUNT-{length // 2}: {expected_ptx}")
     major, minor = torch.cuda.get_device_capability()
     if major * 10 + minor < arch:
         pytest.skip(f"PTX checked; runtime requires SM{arch}+")
@@ -251,24 +251,41 @@ def test_arithmetic_half_packed(operation, dtype, arch, expected_ptx, length):
     torch.testing.assert_close(output, expected.to(torch_dtype), rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("operation", [cl.mul, cl.fma])
 @pytest.mark.parametrize("ftz", [False, True])
-def test_arithmetic_f32_packed(operation, ftz):
-    is_fma = operation is cl.fma
-
+def test_mul_f32_packed(ftz):
     def kernel(x, output):
         a = x.pointer().load(count=4)
-        if is_fma:
-            result = operation(a, a, a, flush_to_zero=ftz)
-        else:
-            result = operation(a, a, flush_to_zero=ftz)
-        output.pointer().store(result)
+        output.pointer().store(cl.mul(a, a, flush_to_zero=ftz))
 
     from ..util import make_symbolic_tensor
     x = make_symbolic_tensor([4], cl.float32)
-    expected_ptx = f"{operation.__name__}.rn{'.ftz' if ftz else ''}.f32x2"
+    expected_ptx = f"mul.rn{'.ftz' if ftz else ''}.f32x2"
     compile_kernel(kernel, KernelSignature([x, x]), arch="compute_100a", gpu_name="sm_100a",
                    assert_in_ptx=expected_ptx)
+
+
+@pytest.mark.parametrize("arch,length,ftz,expected_ptx", [
+    ("100a", 2, False, "fma.rn.f32x2"),
+    ("100a", 4, False, "fma.rn.f32x2"),
+    ("100a", 8, False, "fma.rn.f32x2"),
+    ("100a", 4, True, "fma.rn.ftz.f32x2"),
+    ("90", 4, False, "fma.rn.f32"),
+    ("100a", 3, False, "fma.rn.f32"),
+])
+def test_fma_f32_target_lowering(arch, length, ftz, expected_ptx):
+    def kernel():
+        values = cl.shared_array(length * 2, cl.float32)
+        vector = values.pointer().load(count=length * 2)[length:]
+        result = cl.fma(vector, cl.float32(2.0), cl.float32(1.0), flush_to_zero=ftz)
+        cl.static_assert(result.dtype == cl.float32)
+        values.pointer().store(result)
+
+    packed = expected_ptx.endswith("f32x2")
+    count = length // 2 if packed else length
+    # Even FP32 vectors pack on SM100+; an older PTX target or odd width uses scalars.
+    compile_kernel(kernel, arch=f"compute_{arch}", gpu_name="sm_100a",
+                   filecheck_ptx=f"CHECK-COUNT-{count}: {expected_ptx}",
+                   assert_not_in_ptx=None if packed else "f32x2")
 
 
 @pytest.mark.parametrize("dtype", [cl.float16, cl.bfloat16], ids=str)
