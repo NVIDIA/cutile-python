@@ -319,7 +319,7 @@ def _get_mlir_comparison_op(
                 )
             case "ne":
                 return partial(
-                    mlir.arith.add_CmpFOp, predicate=mlir.arith.CmpFPredicate.ONE
+                    mlir.arith.add_CmpFOp, predicate=mlir.arith.CmpFPredicate.UNE
                 )
             case _:
                 return None

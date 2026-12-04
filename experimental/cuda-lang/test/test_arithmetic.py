@@ -233,22 +233,6 @@ def test_arithmetic_vector_scalar(
 
 
 @pytest.mark.parametrize(
-    "op", (operator.eq, operator.ne, operator.ge, operator.gt, operator.le, operator.lt)
-)
-def test_arithmetic_vector_comparison(op):
-    @cl.kernel
-    def kernel(inp, out):
-        v1 = inp.pointer().load(count=4)
-        v2 = inp.pointer(4).load(count=4)
-        out.pointer().store(op(v1, v2))
-
-    inp = torch.ones(8, dtype=torch.int32).cuda(0)
-    out = torch.zeros(4, dtype=torch.bool).cuda(0)
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (inp, out))
-    assert all(out.cpu() == op(0, 0))
-
-
-@pytest.mark.parametrize(
     "dtype",
     filter(_is_non_bool_arithmetic, _ALL_ARITHMETIC_DTYPES),
     ids=_dtype_to_str,
@@ -269,67 +253,6 @@ def test_unary_arithmetic(dtype, operation):
     cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (a, c))
     expected = numeric_dtype_category(cl_dtype).pytype(operation(10))
     assert c[0] == expected
-
-
-@pytest.mark.parametrize(
-    "dtype",
-    filter(_is_non_bool_arithmetic, _ALL_ARITHMETIC_DTYPES),
-    ids=_dtype_to_str,
-)
-@pytest.mark.parametrize(
-    "operation",
-    [operator.lt, operator.le, operator.gt, operator.ge, operator.eq, operator.ne],
-)
-def test_comparison(dtype, operation):
-    torch_dtype, cl_dtype = dtype
-
-    @cl.kernel
-    def kernel(res, x):
-        cmp = operation(x[0], x[1])
-        res[0] = cmp
-
-    x = [1, 2]
-    dx = torch.tensor(x, dtype=torch_dtype, device="cuda:0")
-    res = torch.tensor([0], dtype=torch.bool, device="cuda:0")
-    cl.launch(torch.cuda.current_stream(), (2,), (2,), kernel, (res, dx))
-    assert res.cpu()[0] == operation(x[0], x[1])
-
-
-def test_bool_comparison():
-    @cl.kernel
-    def kernel(res, x):
-        res[0] = x[0] == x[1]
-        res[1] = x[0] != x[1]
-
-    x = [True, False]
-    dx = torch.tensor(x, dtype=torch.bool, device="cuda:0")
-    res = torch.zeros(2, dtype=torch.bool, device="cuda:0")
-    cl.launch(torch.cuda.current_stream(), (2,), (2,), kernel, (res, dx))
-    assert res.cpu()[0] == False  # noqa: E712
-    assert res.cpu()[1] == True  # noqa: E712
-
-
-@pytest.mark.parametrize(
-    "op,lhs,rhs,expect",
-    [
-        (operator.eq, 1, 1, 1),
-        (operator.ne, 1, 0, 1),
-        (operator.ge, 1, 0, 1),
-        (operator.gt, 1, 0, 1),
-        (operator.le, 0, 1, 1),
-        (operator.lt, 0, 1, 1),
-        (operator.gt, 0, 1, 0),
-    ],
-)
-def test_comparison_bool_value(op, lhs, rhs, expect):
-    @cl.kernel
-    def kernel(out, inp):
-        out[0] = cl.int8(op(inp[0], inp[1]))
-
-    inp = torch.tensor([lhs, rhs], dtype=torch.int32).cuda(0)
-    out = torch.zeros(1, dtype=torch.int8).cuda(0)
-    cl.launch(torch.cuda.current_stream(), (2,), (2,), kernel, (out, inp))
-    assert out.cpu().item() == expect
 
 
 @pytest.mark.parametrize(

@@ -303,7 +303,7 @@ class RawComparisonOperation(Operation, opcode="raw_cmp"):
             case "eq" if dtype in DIRECTLY_SUPPORTED_FLOATS: pred = P.FCMP_OEQ
             case "eq" if is_integral(dtype) or is_boolean(dtype): pred = P.ICMP_EQ
 
-            case "ne" if dtype in DIRECTLY_SUPPORTED_FLOATS: pred = P.FCMP_ONE
+            case "ne" if dtype in DIRECTLY_SUPPORTED_FLOATS: pred = P.FCMP_UNE
             case "ne" if is_integral(dtype) or is_boolean(dtype): pred = P.ICMP_NE
 
             case "ge" if dtype in DIRECTLY_SUPPORTED_FLOATS: pred = P.FCMP_OGE

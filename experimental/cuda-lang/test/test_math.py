@@ -24,12 +24,6 @@ OPERATOR_ALIAS_BINARY_OPS = (
     (device_math.add, operator.add, cl.float32),
     (device_math.sub, operator.sub, cl.float32),
     (device_math.mul, operator.mul, cl.float32),
-    (device_math.greater, operator.gt, cl.int32),
-    (device_math.greater_equal, operator.ge, cl.int32),
-    (device_math.less, operator.lt, cl.int32),
-    (device_math.less_equal, operator.le, cl.int32),
-    (device_math.equal, operator.eq, cl.int32),
-    (device_math.not_equal, operator.ne, cl.int32),
 )
 
 

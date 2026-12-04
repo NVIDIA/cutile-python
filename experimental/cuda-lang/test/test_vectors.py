@@ -418,11 +418,15 @@ def test_pointer_vector_arithmetic_bitwise(operation, dtype, lhs_values, rhs_val
     [cl.int32, cl.int64, cl.float32, cl.float64],
 )
 @pytest.mark.parametrize(
-    "operation",
-    [operator.lt, operator.le, operator.gt, operator.ge, operator.eq, operator.ne],
+    "operation,python_op",
+    [(cl.less, operator.lt), (cl.less_equal, operator.le),
+     (cl.greater, operator.gt), (cl.greater_equal, operator.ge),
+     (cl.equal, operator.eq), (cl.not_equal, operator.ne)],
 )
-def test_pointer_vector_arithmetic_comparison(operation, dtype, lhs_values, rhs_values):
-    expected = operation(
+def test_pointer_vector_arithmetic_comparison(
+    operation, python_op, dtype, lhs_values, rhs_values,
+):
+    expected = python_op(
         torch.tensor(lhs_values, dtype=to_torch_dtype(dtype)),
         torch.tensor(rhs_values, dtype=to_torch_dtype(dtype)),
     )
@@ -430,7 +434,7 @@ def test_pointer_vector_arithmetic_comparison(operation, dtype, lhs_values, rhs_
     out_alignment = expected.element_size() * 4
 
     @cl.kernel
-    def kernel(out):
+    def kernel(out, operator_out):
         with (
             cl.local_array(4, dtype, alignment=alignment) as lhs,
             cl.local_array(4, dtype, alignment=alignment) as rhs,
@@ -441,12 +445,18 @@ def test_pointer_vector_arithmetic_comparison(operation, dtype, lhs_values, rhs_
                 rhs[i] = dtype(value)
             lhs_vec = lhs.pointer().load(count=4, alignment=alignment)
             rhs_vec = rhs.pointer().load(count=4, alignment=alignment)
-            new = operation(lhs_vec, rhs_vec)
-            out.pointer().store(new, alignment=out_alignment)
+            result = operation(lhs_vec, rhs_vec)
+            operator_result = python_op(lhs_vec, rhs_vec)
+            cl.static_assert(result.dtype == cl.bool_)
+            cl.static_assert(operator_result.dtype == cl.bool_)
+            out.pointer().store(result, alignment=out_alignment)
+            operator_out.pointer().store(operator_result, alignment=out_alignment)
 
     out = torch.zeros(4, dtype=expected.dtype).cuda(0)
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (out,))
+    operator_out = torch.empty_like(out)
+    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (out, operator_out))
     torch.testing.assert_close(out.cpu(), expected)
+    torch.testing.assert_close(operator_out.cpu(), expected)
 
 
 @pytest.mark.parametrize(
