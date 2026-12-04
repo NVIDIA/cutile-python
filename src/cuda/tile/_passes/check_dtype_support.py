@@ -23,7 +23,12 @@ _DTYPE_MIN_SM: dict[DType, int] = {
     float8_e5m2: 90,
     float8_e8m0fnu: 100,
     float4_e2m1fn: 100,
-    float8_e5m3fnu: 107,
+}
+
+# Exact supported SM architecture numbers for dtypes not ordered monotonically by SM number.
+# Rubin (sm_107) has a lower SM number than Blackwell targets such as sm_110, sm_120, and sm_121.
+_DTYPE_SUPPORTED_SMS: dict[DType, frozenset[int]] = {
+    float8_e5m3fnu: frozenset({107}),
 }
 
 # Minimum bytecode version per dtype.
@@ -116,12 +121,20 @@ def _check_atomic_rmw_dtype(op: TileAtomicRedView | TileAtomicRMW,
         )
 
 
-def _check_dtype(dtype: DType, sm_arch: str | None, sm_number: int | None,
-                 version: BytecodeVersion, loc):
+def _is_dtype_supported_on_sm(dtype: DType, sm_number: int, version: BytecodeVersion) -> bool:
+    supported_sms = _DTYPE_SUPPORTED_SMS.get(dtype)
+    if supported_sms is not None:
+        return sm_number in supported_sms
+
     min_sm = _DTYPE_MIN_SM.get(dtype)
     if dtype in (float8_e4m3fn, float8_e5m2) and version >= BytecodeVersion.V_13_5:
         min_sm = 89
-    if sm_number is not None and min_sm is not None and sm_number < min_sm:
+    return min_sm is None or sm_number >= min_sm
+
+
+def _check_dtype(dtype: DType, sm_arch: str | None, sm_number: int | None,
+                 version: BytecodeVersion, loc):
+    if sm_number is not None and not _is_dtype_supported_on_sm(dtype, sm_number, version):
         raise TileUnsupportedFeatureError(
             f"{dtype} is not supported on {sm_arch}",
             loc=loc,

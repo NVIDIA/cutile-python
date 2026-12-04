@@ -116,12 +116,10 @@ def test_f8e5m3fnu_requires_rubin_13_4():
     with pytest.raises(TileUnsupportedFeatureError,
                        match=r"float8_e5m3fnu requires tileiras 13\.4"):
         compile_with(kernel, (), "sm_107", "13.3")
-    with pytest.raises(TileUnsupportedFeatureError,
-                       match=r"float8_e5m3fnu is not supported on sm_100"):
-        compile_with(kernel, (), "sm_100", "13.4")
-    with pytest.raises(TileUnsupportedFeatureError,
-                       match=r"float8_e5m3fnu is not supported on sm_80"):
-        compile_with(kernel, (), "sm_80", "13.4")
+    for arch in ("sm_80", "sm_100", "sm_103", "sm_110", "sm_120", "sm_121"):
+        with pytest.raises(TileUnsupportedFeatureError,
+                           match=f"float8_e5m3fnu is not supported on {arch}"):
+            compile_with(kernel, (), arch, "13.4")
 
 
 @pytest.mark.parametrize("val", [-1.0, -0.0, float("-inf")])
