@@ -2,7 +2,6 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-from typing import Annotated
 
 import cuda.lang as cl
 import torch
@@ -188,10 +187,12 @@ def test_array_slice_method():
     assert b.cpu().tolist() == [4, 5, 6, 7]
 
 
-def test_array_slice_method_runtime_bounds():
+@pytest.mark.parametrize("bound_type", [torch.int32, torch.int64])
+def test_array_slice_method_runtime_bounds(bound_type):
     @cl.kernel
     def kernel(a, b, i):
         view = a.slice(axis=-1, start=i[0], stop=i[1])
+        cl.static_assert(cl.dtype_of(view.shape[1]) == cl.int32)
         b[0] = view[0, 0]
         b[1] = view[0, 1]
         b[2] = view[1, 0]
@@ -199,7 +200,7 @@ def test_array_slice_method_runtime_bounds():
 
     a = torch.arange(16, dtype=torch.int32).reshape((2, 8)).cuda()
     b = torch.zeros(4, dtype=torch.int32).cuda()
-    i = torch.tensor([2, 5], dtype=torch.int32).cuda()
+    i = torch.tensor([2, 5], dtype=bound_type).cuda()
     cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (a, b, i))
     assert b.cpu().tolist() == [2, 3, 10, 3]
 
@@ -218,15 +219,19 @@ def test_array_slice_method_static_reject(start, stop, message):
         cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (a,))
 
 
-def test_array_slice_int32_index():
+@pytest.mark.parametrize(
+        "start, stop, message",
+        [
+            (None, 4, "Expected a scalar value, but given value has type None"),
+            ((0,), 4, "Expected a scalar value, but given value has type Tuple"),
+            (0.1, 0.2, "Expected a signed integer scalar")
+        ]
+)
+def test_array_slice_method_rejects_bounds(start, stop, message):
     @cl.kernel
-    def kernel(a: Annotated[cl.Array, cl.ArrayAnnotation(index_dtype=cl.int32)], b, bounds):
-        view = a.slice(axis=0, start=bounds[0], stop=bounds[1])
-        for i in range(3):
-            b[i] = view[i]
+    def kernel(a):
+        a.slice(axis=0, start=start, stop=stop)
 
-    a = torch.arange(16, dtype=torch.int32).cuda(0)
-    b = torch.zeros(3, dtype=torch.int32).cuda(0)
-    bounds = torch.tensor([2, 5]).cuda(0)
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (a, b, bounds))
-    assert b.cpu().tolist() == [2, 3, 4]
+    a = torch.arange(16, dtype=torch.int32).cuda()
+    with pytest.raises(TypeCheckingError, match=message):
+        cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (a,))

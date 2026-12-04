@@ -42,7 +42,7 @@ from .type import (
 )
 from .op_impl import (
     ImplRegistry, is_scalar, require_constant_int, require_constant_int_tuple,
-    require_signed_integer_0d_tile_type,
+    require_signed_integer_0d_tile_type, require_signed_integer_scalar_type,
     require_tile_type, require_foreign_pointer_type, normalize_axis, require_dtype_spec,
     require_constant_bool, require_optional_constant_enum,
     require_constant_str, require_array_type, require_tiled_view_type, require_tuple_type,
@@ -849,8 +849,8 @@ def num_blocks(axis: Var) -> Var:
 def array_slice_impl(self: Var, axis: Var, start: Var, stop: Var) -> Var:
     array_ty = require_array_type(self)
     const_axis = normalize_axis(require_constant_int(axis), array_ty.ndim)
-    require_signed_integer_0d_tile_type(start)
-    require_signed_integer_0d_tile_type(stop)
+    require_signed_integer_scalar_type(start)
+    require_signed_integer_scalar_type(stop)
 
     def maybe_const_int(v: Var):
         if v.is_constant():
@@ -883,9 +883,11 @@ def array_slice_impl(self: Var, axis: Var, start: Var, stop: Var) -> Var:
 
     array_val = self.get_aggregate()
     assert isinstance(array_val, ArrayValue)
-    offset = binary_arithmetic_tensorlike("mul", start, array_val.strides[const_axis])
+    offset = binary_arithmetic_tensorlike(
+        "mul", astype(start, datatype.int64), astype(array_val.strides[const_axis], datatype.int64)
+    )
 
-    new_base_ptr = pointer_offset(array_val.base_ptr, astype(offset, datatype.uint64))
+    new_base_ptr = pointer_offset(array_val.base_ptr, offset)
     axis_new_shape = astype(binary_arithmetic_tensorlike("sub", stop, start), array_ty.index_dtype)
     new_shape = tuple(
         axis_new_shape if i == const_axis else s for i, s in enumerate(array_val.shape)
@@ -1370,15 +1372,17 @@ class PointerOffset(Operation, opcode="pointer_offset"):
 
 def pointer_offset(pointer: Var, offset: Var) -> Var:
     pointer_ty = pointer.get_type()
-    pointer_shape = pointer_ty.shape
+    pointer_shape = pointer_ty.tensor_shape()
 
     offset_ty = offset.get_type()
-    offset_shape = offset_ty.shape
+    offset_shape = offset_ty.tensor_shape()
 
     common_shape = broadcast_shapes2(pointer_shape, offset_shape)
     pointer = broadcast_to(pointer, common_shape)
     offset = broadcast_to(offset, common_shape)
-    result_ty = TileTy(pointer_ty.dtype, common_shape)
+    result_ty = pointer.ctx.typing_hooks.get_tensor_like_type(
+        pointer_ty.tensor_dtype(), common_shape
+    )
     return add_operation(PointerOffset, result_ty, pointer=pointer, offset=offset)
 
 
