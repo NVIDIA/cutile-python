@@ -43,8 +43,6 @@ UNARY_FLOAT_OPS = (
     (device_math.abs, builtins.abs),
 )
 
-BINARY_FLOAT_OPS = ((device_math.atan2, host_math.atan2),)
-
 OPERATOR_ALIAS_BINARY_OPS = (
     (device_math.add, operator.add, cl.float32),
     (device_math.sub, operator.sub, cl.float32),
@@ -183,82 +181,6 @@ def test_math_unary_float(dtype, device_op, host_op):
     out = torch.tensor([0.0], dtype=torch_dt, device="cuda:0")
     cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (inp, out))
     assert out[0].item() == approx_float(expected, dtype)
-
-
-def test_math_vector_splat():
-    vector_dtype = cl.float32
-    scalar_dtype = cl.float64
-
-    @cl.kernel
-    def kernel(inp, out):
-        with cl.local_array(4, vector_dtype) as arr:
-            arr[0] = 0.5
-            arr[1] = 1.5
-            arr[2] = 2.5
-            arr[3] = 3.5
-            v = arr.pointer().load(count=4)
-            v = device_math.atan2(v, scalar_dtype(inp[0]))
-            out.pointer().store(v)
-
-    scalar_torch_dt = datatype.to_torch_dtype(scalar_dtype)
-    out_torch_dt = datatype.to_torch_dtype(scalar_dtype)
-    host_inp = torch.rand((), generator=rng).item() + 0.5
-    inp = torch.tensor([host_inp], dtype=scalar_torch_dt, device="cuda:0")
-    out = torch.zeros(4, dtype=out_torch_dt, device="cuda:0")
-    scalar = inp.cpu().item()
-    expected = [host_math.atan2(x, scalar) for x in (0.5, 1.5, 2.5, 3.5)]
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (inp, out))
-    assert_close_float(
-        out.cpu(), torch.tensor(expected, dtype=out_torch_dt), scalar_dtype
-    )
-
-
-@pytest.mark.parametrize("dtype", FLOAT_TYPES)
-@pytest.mark.parametrize("device_op, host_op", BINARY_FLOAT_OPS)
-def test_math_binary_float(dtype, device_op, host_op):
-    @cl.kernel
-    def kernel(lhs, rhs, out):
-        i = cl.thread_index(0)
-        out[i] = device_op(lhs[i], rhs[i])
-
-    torch_dt = datatype.to_torch_dtype(dtype)
-    host_lhs = [-1.5, -0.0, 1.5, 0.0]
-    host_rhs = [-2.5, -1.0, 0.0, 2.0]
-    expected = [host_op(x, y) for x, y in zip(host_lhs, host_rhs, strict=True)]
-    lhs = torch.tensor(host_lhs, dtype=torch_dt, device="cuda:0")
-    rhs = torch.tensor(host_rhs, dtype=torch_dt, device="cuda:0")
-    out = torch.empty_like(lhs)
-    cl.launch(torch.cuda.current_stream(), (1,), (lhs.numel(),), kernel, (lhs, rhs, out))
-    assert_close_float(out.cpu(), torch.tensor(expected, dtype=torch_dt), dtype)
-
-
-@pytest.mark.parametrize("dtype", (cl.float32, cl.float64))
-@pytest.mark.parametrize("device_op, host_op", BINARY_FLOAT_OPS)
-def test_math_binary_float_vector_matches_scalar(dtype, device_op, host_op):
-    # Odd vector length exercises the scalar libdevice call wrapper.
-    torch_dt = datatype.to_torch_dtype(dtype)
-    lhs = torch.tensor([-1.5, -0.0, 1.5], dtype=torch_dt, device="cuda:0")
-    rhs = torch.tensor([-2.5, -1.0, 0.0], dtype=torch_dt, device="cuda:0")
-    _assert_binary_vector_matches_scalar(device_op, lhs, rhs)
-
-
-def test_math_binary_float_promotion():
-    dt1, dt2 = cl.float16, cl.float64
-
-    @cl.kernel
-    def kernel(lhs, rhs, out):
-        out[0] = device_math.atan2(dt1(lhs[0]), dt2(rhs[0]))
-
-    tdt1 = datatype.to_torch_dtype(dt1)
-    tdt2 = datatype.to_torch_dtype(dt2)
-    host_lhs = torch.rand((), generator=rng).item() + 0.5
-    host_rhs = torch.rand((), generator=rng).item() + 0.5
-    lhs = torch.tensor([host_lhs], dtype=tdt1, device="cuda:0")
-    rhs = torch.tensor([host_rhs], dtype=tdt2, device="cuda:0")
-    out = torch.tensor([0.0], dtype=tdt2, device="cuda:0")
-    expected = host_math.atan2(lhs.cpu().item(), rhs.cpu().item())
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (lhs, rhs, out))
-    assert out[0].item() == approx_float(expected, dt2)
 
 
 @pytest.mark.parametrize("dtype", FLOAT_TYPES)

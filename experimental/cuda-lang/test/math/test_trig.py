@@ -12,7 +12,8 @@ import cuda.lang._datatype as datatype
 from cuda.lang._exception import TypeCheckingError
 from cuda.lang.compilation import KernelSignature
 
-from .cuda_reference import run_reference, unary_reference_source, unary_pair_reference_source
+from .cuda_reference import (binary_reference_source, run_reference,
+                             unary_reference_source, unary_pair_reference_source)
 from ..util import compile_kernel
 
 
@@ -72,6 +73,66 @@ def test_cos(dtype, compile_cuda):
 def test_tan(dtype, compile_cuda):
     expression = "cuda::std::tan(x)"
     _check_standard(cl.tan, dtype, expression, compile_cuda, includes=("cuda/std/cmath",))
+
+
+@pytest.mark.parametrize("dtype", _DTYPES, ids=str)
+def test_atan2(dtype, compile_cuda):
+    @cl.kernel
+    def kernel(lhs, rhs, output):
+        i = cl.thread_index(0)
+        result = cl.atan2(lhs[i], rhs[i])
+        cl.static_assert(result.dtype == dtype)
+        output[i] = result
+
+    torch_dtype = datatype.to_torch_dtype(dtype)
+    inf, nan = float("inf"), float("nan")
+    pairs = [(1.5, 2.5), (1.5, -2.5), (-1.5, 2.5), (-1.5, -2.5)]
+    # Cross the axes and infinite limits, preserving both signs of zero.
+    boundaries = (0.0, -0.0, 1.0, -1.0, inf, -inf)
+    pairs += [(x, y) for x in boundaries for y in boundaries]
+    tiny = torch.finfo(torch_dtype).tiny / 2
+    pairs += [(tiny, 1), (1, tiny), (nan, 1), (1, nan), (nan, nan)]
+    lhs, rhs = (torch.tensor(values, dtype=torch_dtype, device="cuda")
+                for values in zip(*pairs))
+    output = torch.empty_like(lhs)
+    expression = "cuda::std::atan2(x, y)"
+    reference = compile_cuda(binary_reference_source(
+        dtype, expression, includes=("cuda/std/cmath",),
+    ))
+    stream = torch.cuda.current_stream()
+    expected = run_reference(stream, reference, lhs, rhs)
+    cl.launch(stream, (1,), (lhs.numel(),), kernel, (lhs, rhs, output))
+    torch.testing.assert_close(output, expected, rtol=0, atol=0, equal_nan=True)
+    zeros = expected == 0
+    assert torch.equal(torch.signbit(output[zeros]), torch.signbit(expected[zeros]))
+
+
+@pytest.mark.parametrize("dtype", (cl.float32, cl.float64), ids=str)
+def test_atan2_vector(dtype, compile_cuda):
+    # An odd vector length exercises scalar libdevice call lowering,
+    # including the final lane.
+    @cl.kernel
+    def kernel(lhs, rhs, output):
+        x = lhs.pointer().load(count=3)
+        y = rhs.pointer().load(count=3)
+        result = cl.atan2(x, y)
+        cl.static_assert(result.dtype == dtype)
+        output.pointer().store(result)
+
+    torch_dtype = datatype.to_torch_dtype(dtype)
+    lhs = torch.tensor([-1.5, -0.0, 1.5], dtype=torch_dtype, device="cuda")
+    rhs = torch.tensor([-2.5, 1.0, 0.0], dtype=torch_dtype, device="cuda")
+    output = torch.empty_like(lhs)
+    expression = "cuda::std::atan2(x, y)"
+    reference = compile_cuda(binary_reference_source(
+        dtype, expression, includes=("cuda/std/cmath",),
+    ))
+    stream = torch.cuda.current_stream()
+    expected = run_reference(stream, reference, lhs, rhs)
+    cl.launch(stream, (1,), (1,), kernel, (lhs, rhs, output))
+    torch.testing.assert_close(output, expected, rtol=0, atol=0)
+    zeros = expected == 0
+    assert torch.equal(torch.signbit(output[zeros]), torch.signbit(expected[zeros]))
 
 
 @pytest.mark.parametrize("dtype", _DTYPES, ids=str)
