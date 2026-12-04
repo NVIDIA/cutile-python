@@ -49,7 +49,7 @@ def test_round_default():
     compile_kernel(kernel, SIGNATURE, assert_in_ptx="cvt.rni.f32.f32 ", **TARGET)
 
 
-@pytest.mark.parametrize("mode", [cl.RoundingMode.RA, cl.RoundingMode.RZI])
+@pytest.mark.parametrize("mode", [cl.RoundingMode.RA])
 def test_round_invalid_mode(mode):
     def kernel(inp, out):
         out[0] = cl.round(inp[0], rounding_mode=mode)

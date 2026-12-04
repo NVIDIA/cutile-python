@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from cuda.lang import _datatype as datatype
 from cuda.lang._exception import TypeCheckingError
 from cuda.lang._enums import RoundingMode, SaturationMode
+from cuda.tile._numeric_semantics import RoundingMode as TileRoundingMode
 from cuda.lang._ir.ir import Var, add_operation
 from cuda.lang._ir.op_defs import (
     FmaOperation, MathUnaryOperation, call_intrinsic,
@@ -536,24 +537,24 @@ def rewrite_pow(operation: RawBinaryArithmeticOperation):
     compute_dtype = datatype.float32 if dtype.bitwidth == 16 else dtype
     x, y = (astype(value, compute_dtype) for value in (operation.lhs, operation.rhs))
     result = libdevice_math(
-        "pow", compute_dtype, x, y, fast=operation.rounding_mode == RoundingMode.APPROX,
+        "pow", compute_dtype, x, y, fast=operation.rounding_mode == TileRoundingMode.APPROX,
     )
     return astype(result, dtype)
 
 
 @dataclass
 class MathDivLowering:
-    """Lower division modifiers and CUDA's half-specific RN recipes locally."""
+    """Lower shared division IR, including its internal FULL/APPROX modes."""
 
     x: Var
     y: Var
-    rounding_mode: RoundingMode = RoundingMode.RN
+    rounding_mode: TileRoundingMode = TileRoundingMode.RN
     ftz: bool = False
 
     def rewrite(self):
         dtype = self.x.get_type().tensor_dtype()
         if dtype in (datatype.float16, datatype.bfloat16):
-            if self.rounding_mode == RoundingMode.RN:
+            if self.rounding_mode == TileRoundingMode.RN:
                 scalar = self._scalar_half_rn if dtype == datatype.float16 else self._scalar_bf16_rn
                 return vector_elementwise_apply(scalar, self.x, self.y)
             x = astype(self.x, datatype.float32)
@@ -562,24 +563,27 @@ class MathDivLowering:
                 "truediv", x, y, rounding_mode=self.rounding_mode,
             )
             # The fast modes specify the approximation; half results narrow with RN.
-            narrow_mode = (None if self.rounding_mode in (RoundingMode.FULL, RoundingMode.APPROX)
-                           else self.rounding_mode)
+            fast = self.rounding_mode in (TileRoundingMode.FULL, TileRoundingMode.APPROX)
+            narrow_mode = None if fast else RoundingMode[self.rounding_mode.name]
             return vector_elementwise_apply(
                 lambda value: _narrow_half(value, dtype, narrow_mode), result,
             )
-        fast = self.rounding_mode in (RoundingMode.FULL, RoundingMode.APPROX)
+        fast = self.rounding_mode in (TileRoundingMode.FULL, TileRoundingMode.APPROX)
         if not fast and not self.ftz:
             from cuda.lang._passes.ir2llvm import libdevice_math
-            return libdevice_math("div", dtype, self.x, self.y, rounding_mode=self.rounding_mode)
+            return libdevice_math(
+                "div", dtype, self.x, self.y,
+                rounding_mode=RoundingMode[self.rounding_mode.name],
+            )
         return vector_elementwise_apply(self._scalar_native, self.x, self.y)
 
     def _scalar_native(self, x: Var, y: Var):
-        if self.rounding_mode == RoundingMode.FULL:
+        if self.rounding_mode == TileRoundingMode.FULL:
             intrinsic = nvvm.div_full_ftz if self.ftz else nvvm.div_full
-        elif self.rounding_mode == RoundingMode.APPROX:
+        elif self.rounding_mode == TileRoundingMode.APPROX:
             intrinsic = nvvm.div_approx_ftz_f if self.ftz else nvvm.div_approx_f
         else:
-            intrinsic = _DIV_FTZ_INTRINSICS[self.rounding_mode]
+            intrinsic = _DIV_FTZ_INTRINSICS[RoundingMode[self.rounding_mode.name]]
         return call_intrinsic(intrinsic, x, y)
 
     def _scalar_half_rn(self, x: Var, y: Var):
@@ -641,7 +645,7 @@ def rewrite_binary_arithmetic(operation: RawBinaryArithmeticOperation):
     if not has_modifiers and not bf16_without_native_arithmetic:
         return NotImplemented
     if dtype in (datatype.float16, datatype.bfloat16):
-        directed_rounding = operation.rounding_mode not in (None, RoundingMode.RN)
+        directed_rounding = operation.rounding_mode not in (None, TileRoundingMode.RN)
         if directed_rounding or bf16_without_native_arithmetic:
             return _emulate_binary_half(operation)
         return vector_elementwise_apply(
@@ -650,8 +654,9 @@ def rewrite_binary_arithmetic(operation: RawBinaryArithmeticOperation):
         )
     if _can_pack_f32_arithmetic(ty, saturate=operation.saturate):
         intrinsic = _PACKED_BINARY_INTRINSICS[operation.fn, operation.flush_to_zero]
+        mode = RoundingMode[(operation.rounding_mode or TileRoundingMode.RN).name]
         flags = strictly_typed_const(
-            _ARITHMETIC_ROUNDING_FLAGS[operation.rounding_mode or RoundingMode.RN],
+            _ARITHMETIC_ROUNDING_FLAGS[mode],
             ScalarTy(datatype.int32),
         )
         return call_intrinsic(intrinsic, flags, operation.lhs, operation.rhs)
@@ -663,6 +668,7 @@ def rewrite_binary_arithmetic(operation: RawBinaryArithmeticOperation):
 
 def _emulate_binary_half(operation: RawBinaryArithmeticOperation):
     dtype = operation.lhs.get_type().tensor_dtype()
+    mode = RoundingMode[operation.rounding_mode.name] if operation.rounding_mode else None
     x = astype(operation.lhs, datatype.float32)
     y = astype(operation.rhs, datatype.float32)
     # Preserve FP32 vectors so their packed lowering remains available.
@@ -670,7 +676,7 @@ def _emulate_binary_half(operation: RawBinaryArithmeticOperation):
         operation.fn, x, y, rounding_mode=operation.rounding_mode,
     )
     return vector_elementwise_apply(
-        lambda value: _narrow_half(value, dtype, operation.rounding_mode), result,
+        lambda value: _narrow_half(value, dtype, mode), result,
     )
 
 
@@ -681,7 +687,7 @@ def _native_binary_arithmetic(operation: RawBinaryArithmeticOperation, x: Var, y
         y, fn = unary_raw("neg", y), "add"
     dtype = x.get_type().tensor_dtype()
     width = x.get_type().length if isinstance(x.get_type(), VectorTy) else 1
-    mode = operation.rounding_mode or RoundingMode.RN
+    mode = RoundingMode[(operation.rounding_mode or TileRoundingMode.RN).name]
     ftz, sat = operation.flush_to_zero, operation.saturate
     if sat and dtype == datatype.float16:
         return call_intrinsic(_HALF_SAT_INTRINSICS[fn, ftz, width], x, y)

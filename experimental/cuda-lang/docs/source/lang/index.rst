@@ -31,6 +31,7 @@ compile-time programming; :doc:`/operations` provides the API catalog.
 
    execution
    data
+   math
    sync
    tma
    tcgen05

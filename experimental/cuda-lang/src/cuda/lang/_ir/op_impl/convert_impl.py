@@ -198,8 +198,6 @@ def convert_impl(a, dtype, rounding_mode, flush_to_zero, saturation_mode, relu, 
         mode = require_constant_enum(rounding_mode, RoundingMode)
         if mode in (RoundingMode.RN, RoundingMode.RZ, RoundingMode.RM, RoundingMode.RP):
             rounding = mode.name.lower() + ("i" if not src_int and dst_int else "")
-        elif mode == RoundingMode.RZI and not src_int and dst_int:
-            rounding = "rzi"
         elif mode == RoundingMode.RA and dst == CvtType.TF32:
             rounding = "rna"
         else:

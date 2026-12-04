@@ -317,14 +317,6 @@ to a common dtype as follows:
 
 .. include:: /generated/includes/dtype_promotion_table.rst
 
-.. _data-rounding-modes:
-
-Rounding Modes
-~~~~~~~~~~~~~~
-
-:class:`~cuda.lang.RoundingMode` selects the rounding behavior of floating-point
-operations. Its API reference describes the available modes.
-
 .. _language-helper-functions:
 
 Helper Functions

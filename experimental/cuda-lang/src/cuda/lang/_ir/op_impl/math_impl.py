@@ -50,6 +50,7 @@ from cuda.tile._ir.op_impl import (
     require_constant_str,
 )
 from cuda.lang._enums import RoundingMode, SaturationMode
+from cuda.tile._numeric_semantics import RoundingMode as TileRoundingMode
 from ..._stub import math as cl_math
 
 
@@ -76,6 +77,17 @@ def math_binary_wrapping_arithmetic_impl(fn: str, x: Var, y: Var):
     require_scalar_or_vector_type(x)
     require_scalar_or_vector_type(y)
     return binary_wrapping_arithmetic_tensorlike(fn, x, y)
+
+
+def _require_rounding_mode(value: Var) -> RoundingMode:
+    """Validate the Lang API rounding mode."""
+    try:
+        return require_constant_enum(value, RoundingMode)
+    except TypeCheckingError as error:
+        raise TypeCheckingError(
+            "Expected cuda.lang.RoundingMode constant (RN, RZ, RM, RP), "
+            f"but given value has type {value.get_type()}."
+        ) from error
 
 
 def _check_arithmetic_options(fn, dtype, mode, ftz, saturation, *, relu=False, oob=False):
@@ -118,7 +130,7 @@ def _check_arithmetic_options(fn, dtype, mode, ftz, saturation, *, relu=False, o
 def math_binary_arithmetic_with_options_impl(
     fn: str, x: Var, y: Var, rounding_mode: Var, flush_to_zero: Var, saturation_mode: Var,
 ):
-    mode = require_constant_enum(rounding_mode, RoundingMode)
+    mode = _require_rounding_mode(rounding_mode)
     ftz = require_constant_bool(flush_to_zero)
     saturation = require_constant_enum(saturation_mode, SaturationMode)
     require_scalar_or_vector_type(x)
@@ -129,7 +141,7 @@ def math_binary_arithmetic_with_options_impl(
     if not is_float(dtype):
         return binary_arithmetic_tensorlike(fn, x, y)
     return binary_arithmetic_tensorlike(
-        fn, x, y, rounding_mode=mode, flush_to_zero=ftz,
+        fn, x, y, rounding_mode=TileRoundingMode[mode.name], flush_to_zero=ftz,
         saturate=saturation == SaturationMode.SAT,
     )
 
@@ -145,7 +157,7 @@ def math_fma_impl(
     relu: Var,
     oob: Var,
 ):
-    rounding_mode = require_constant_enum(rounding_mode, RoundingMode)
+    rounding_mode = _require_rounding_mode(rounding_mode)
     saturation_mode = require_constant_enum(
         saturation_mode, SaturationMode
     )
@@ -195,20 +207,21 @@ def _division_operands(x: Var, y: Var, *, fast: bool = False):
 
 @impl(cl_math.truediv)
 def math_truediv_impl(x: Var, y: Var, rounding_mode: Var, flush_to_zero: Var):
-    mode = require_constant_enum(rounding_mode, RoundingMode)
+    mode = _require_rounding_mode(rounding_mode)
     ftz = require_constant_bool(flush_to_zero)
     x, y, ty = _division_operands(x, y)
     if ftz and ty.tensor_dtype() != datatype.float32:
         raise TypeCheckingError("truediv flush_to_zero=True is supported only for float32 operands")
     return binary_arithmetic_tensorlike(
-        "truediv", x, y, rounding_mode=mode, flush_to_zero=ftz,
+        "truediv", x, y, rounding_mode=TileRoundingMode[mode.name],
+        flush_to_zero=ftz,
     )
 
 
 @impl(operator.truediv, overload=(TensorLikeTy, TensorLikeTy))
 def math_truediv_operator_impl(x: Var, y: Var):
     x, y, _ = _division_operands(x, y)
-    return binary_arithmetic_tensorlike("truediv", x, y, rounding_mode=RoundingMode.RN)
+    return binary_arithmetic_tensorlike("truediv", x, y, rounding_mode=TileRoundingMode.RN)
 
 
 @impl(cl_math.truediv_fast)
@@ -228,7 +241,7 @@ def math_truediv_fast_impl(x: Var, y: Var, approx_range: Var, flush_to_zero: Var
         raise TypeCheckingError(
             "truediv_fast flush_to_zero=True is supported only for float32 operands"
         )
-    mode = RoundingMode.FULL if approx_range == "full" else RoundingMode.APPROX
+    mode = TileRoundingMode.FULL if approx_range == "full" else TileRoundingMode.APPROX
     return binary_arithmetic_tensorlike(
         "truediv", x, y, rounding_mode=mode, flush_to_zero=ftz,
     )
@@ -238,7 +251,7 @@ def math_truediv_fast_impl(x: Var, y: Var, approx_range: Var, flush_to_zero: Var
 @impl(cl_math.reciprocal, fixed_args=["reciprocal"])
 def math_unary_rounded_impl(fn: str, x: Var, rounding_mode: Var, flush_to_zero: Var):
     ty = require_scalar_or_vector_type(x, datatype.is_unrestricted_float)
-    mode = require_constant_enum(rounding_mode, RoundingMode)
+    mode = _require_rounding_mode(rounding_mode)
     ftz = require_constant_bool(flush_to_zero)
     if ftz and ty.tensor_dtype() != datatype.float32:
         raise TypeCheckingError(f"{fn} flush_to_zero=True is supported only for float32 operands")
@@ -395,17 +408,9 @@ def math_unary_fast_impl(fn: str, x: Var):
     return add_operation(MathUnaryOperation, ty, fn=fn, x=x, fast=True)
 
 
-@impl(cl_math.sincos)
-def math_sincos_impl(x: Var):
-    return _sincos(x, fast=False)
-
-
-@impl(cl_math.sincos_fast)
-def math_sincos_fast_impl(x: Var):
-    return _sincos(x, fast=True)
-
-
-def _sincos(x: Var, *, fast: bool):
+@impl(cl_math.sincos, fixed_args=[False])
+@impl(cl_math.sincos_fast, fixed_args=[True])
+def math_sincos_impl(fast: bool, x: Var):
     ty = require_scalar_or_vector_type(x, datatype.is_unrestricted_float)
     dtype = ty.tensor_dtype()
     if fast and dtype == datatype.float64:
@@ -481,7 +486,7 @@ def math_pow_fast_impl(x: Var, y: Var):
     if dtype == datatype.float64:
         raise TypeCheckingError("pow_fast does not support float64 operands; use pow instead.")
     return binary_arithmetic_tensorlike(
-        "pow", x, y, rounding_mode=RoundingMode.APPROX,
+        "pow", x, y, rounding_mode=TileRoundingMode.APPROX,
     )
 
 

@@ -164,6 +164,11 @@ Atomics
 
 Math
 ----
+
+See :doc:`lang/math` for guidance on default accuracy, fast approximations,
+rounding and fused operations, and NaN handling.
+Each entry below specifies its supported dtypes, options, and target requirements.
+
 .. autosummary::
    :toctree: generated
    :nosignatures:

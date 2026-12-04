@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from enum import Enum, auto
-from cuda.tile import MemoryScope, RoundingMode
+from cuda.tile import MemoryScope
 from cuda.tile._memory_model import MemorySpace
 from cuda.tile._cext import (
     SwizzleSpan,
@@ -51,6 +51,25 @@ class AtomicOp(Enum):
     DEC = "dec"
     EXCH = "exch"
     CAS = "cas"
+
+
+class RoundingMode(Enum):
+    """Rounding mode for CUDA Lang floating-point operations."""
+
+    RN = "nearest_even"
+    """Round to nearest, with ties to even."""
+
+    RZ = "zero"
+    """Round towards zero."""
+
+    RM = "negative_inf"
+    """Round towards negative infinity."""
+
+    RP = "positive_inf"
+    """Round towards positive infinity."""
+
+    RA = "nearest_away"
+    """Round to nearest, with ties to away from zero."""
 
 
 class SaturationMode(Enum):
