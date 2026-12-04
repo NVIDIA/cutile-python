@@ -8,7 +8,7 @@ from enum import Enum, auto
 from types import MappingProxyType
 from typing import Tuple, Dict, Set, Optional
 
-from cuda.tile._ir.type import PartitionViewTy, TokenTy, ArrayValue
+from cuda.tile._ir.type import PartitionViewTy, TokenTy
 from cuda.tile._memory_model import MemoryOrder
 from cuda.tile._exception import TileInternalError
 from cuda.tile._ir.ir import Block, IRContext, Var, Operation, MemoryEffect
@@ -151,9 +151,7 @@ def token_order_pass(root_block: Block, dataflow_result: DataflowResult):
 
 def _get_input_var(op: Operation):
     if "view" in op.operands:
-        array_value = op.view.get_aggregate()
-        assert isinstance(array_value, ArrayValue)
-        return array_value.base_ptr
+        return op.view
     elif "pointer" in op.operands:
         return op.pointer
     else:

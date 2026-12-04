@@ -28,8 +28,7 @@ from cuda.tile._ir.ops_utils import (
     get_default_rounding_mode,
 )
 from cuda.tile._ir.type import (
-    PartitionViewTy, StridedViewTy, GatherScatterViewTy, Type, TileTy, TokenTy,
-    ArrayTy, size_to_bytecode,
+    PartitionViewTy, StridedViewTy, GatherScatterViewTy, Type, TileTy, TokenTy, size_to_bytecode,
 )
 
 if TYPE_CHECKING:
@@ -49,36 +48,25 @@ def dtype_typeid(tt: bc.TypeTable, dtype: datatype.DType) -> bc.TypeId:
         return tt.simple(dtype_simple_bytecode_type(dtype))
 
 
-def tensor_view_typeid(tt: bc.TypeTable, array_ty: ArrayTy,
+def tensor_view_typeid(tt: bc.TypeTable, dtype: datatype.DType,
                        shape: tuple[int | None, ...],
                        strides: tuple[int | None, ...]) -> bc.TypeId:
-    dtype = dtype_typeid(tt, array_ty.dtype)
+    dtype = dtype_typeid(tt, dtype)
     shape_bc = [size_to_bytecode(x) for x in shape]
     strides_bc = [size_to_bytecode(x) for x in strides]
     return tt.tensor_view(dtype, shape_bc, strides_bc, bc.PtrAttr.Missing)
 
 
-def tensor_view_typeid_for_list(tt: bc.TypeTable, item_size_words: int) -> bc.TypeId:
-    shape = [bc.DYNAMIC_SHAPE, item_size_words]
-    strides = [item_size_words, 1]
-    return tt.tensor_view(tt.I64, shape, strides, bc.PtrAttr.Missing)
-
-
-def view_typeid(tt: bc.TypeTable, ty: Type, array_tv_id: bc.TypeId) -> bc.TypeId:
-    """Lower a view type on top of `array_tv_id`, the tensor-view id its array was lowered to.
-
-    A view never recomputes that id from `ty.array_ty`: the array's static shape and strides are
-    carried by the operands of its MakeTensorView, not by `ArrayTy` alone.
-    """
+def view_typeid(tt: bc.TypeTable, ty: Type, tensorview_typeid: bc.TypeId) -> bc.TypeId:
     padding_value = padding_mode_to_bytecode[ty.padding_mode]
-    assert isinstance(ty.array_ty, ArrayTy)
     if isinstance(ty, StridedViewTy):
-        return tt.strided_view(ty.tile_shape, ty.traversal_steps, array_tv_id,
+        return tt.strided_view(ty.tile_shape, ty.traversal_steps, tensorview_typeid,
                                ty.order, padding_value)
     elif isinstance(ty, PartitionViewTy):
-        return tt.partition_view(ty.tile_shape, array_tv_id, ty.order, padding_value)
+        return tt.partition_view(ty.tile_shape, tensorview_typeid, ty.order, padding_value)
     elif isinstance(ty, GatherScatterViewTy):
-        return tt.gather_scatter_view(ty.tile_shape, array_tv_id, ty.sparse_dim, padding_value)
+        return tt.gather_scatter_view(
+                ty.tile_shape, tensorview_typeid, ty.sparse_dim, padding_value)
     else:
         raise NotImplementedError(f"Lowering view type '{ty}' is not supported")
 
@@ -92,14 +80,6 @@ def typeid(tt: bc.TypeTable, ty: Type) -> bc.TypeId:
         return tt.Token
     else:
         raise NotImplementedError(f"Lowering type '{ty}' is not supported")
-
-
-def get_list_item_repr_size_in_words(item_ty: Type) -> int:
-    if isinstance(item_ty, ArrayTy):
-        # Base pointer + shape + strides
-        return 1 + 2 * item_ty.ndim
-    else:
-        raise NotImplementedError(f"List of type '{item_ty}' are not supported")
 
 
 def get_list_partition_view_tile_size(item_size_words: int) -> int:
@@ -383,8 +363,9 @@ class BytecodeContext:
         self._dataflow_result = dataflow_result
         self._value_map: Dict[str, bc.Value] = {}
         self._array_base_ptr: Dict[str, bc.Value] = {}
-        # Tensor-view TypeId computed by each array's MakeTensorView, keyed by the array var name.
-        self._array_tv_id: Dict[str, bc.TypeId] = {}
+        # Tensor-view TypeId computed by each array's MakeTensorView,
+        # keyed by the MakeTensorView result var.
+        self._tensor_view_type_id: Dict[Var, bc.TypeId] = {}
         self._list_partition_views: Dict[str, bc.Value] = {}
         self.sm_arch = sm_arch
         self.innermost_loop = None
@@ -422,11 +403,11 @@ class BytecodeContext:
     def get_known_constant_value(self, var: Var) -> int | None:
         return self._dataflow_result.constant_value(var)
 
-    def set_array_tv_id(self, var: Var, tv_id: bc.TypeId) -> None:
-        self._array_tv_id[var.name] = tv_id
+    def set_tensor_view_type_id(self, var: Var, tv_id: bc.TypeId) -> None:
+        self._tensor_view_type_id[var] = tv_id
 
-    def get_array_tv_id(self, var: Var) -> bc.TypeId:
-        return self._array_tv_id[var.name]
+    def get_tensor_view_type_id(self, var: Var) -> bc.TypeId:
+        return self._tensor_view_type_id[var]
 
     def get_value(self, var: Var) -> bc.Value:
         return self._value_map[var.name]

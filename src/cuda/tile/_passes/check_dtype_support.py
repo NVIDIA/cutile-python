@@ -94,7 +94,8 @@ def _check_atomic_rmw_dtype(op: TileAtomicRedView | TileAtomicRMW,
                             sm_arch: str | None,
                             sm_number: int | None,
                             version: BytecodeVersion):
-    dtypes = (_extract_dtypes(op.view.try_get_type())
+    # The update of a TileAtomicRedView is cast to the dtype of its view
+    dtypes = (_extract_dtypes(op.update.try_get_type())
               if isinstance(op, TileAtomicRedView) else
               _extract_dtypes(op.result_vars[0].try_get_type()))
     if not (op.mode == AtomicRMWMode.ADD_FLOAT and bfloat16 in dtypes):

@@ -38,7 +38,7 @@ from cuda.tile._exception import (
     TileCompilerTimeoutError, FunctionDesc, Loc
 )
 from cuda.tile._ir import ir, hir
-from cuda.tile._ir.core_ops import build_dataclass_instance
+from cuda.tile._ir.core_ops import build_dataclass_instance, set_array_value
 from cuda.tile._ir.ir import TypingHooks
 from cuda.tile._ir.aggregate_support import flatten_block_parameters
 from cuda.tile._ir.ops import loosely_typed_const, tile_impl_registry, build_tuple
@@ -263,18 +263,41 @@ def _create_parameter(
         ty = var.ctx.typing_hooks.get_stream_type()
     elif isinstance(constraint, ArrayConstraint):
         ty = _get_array_ty(constraint, annotation.array, path, var.ctx.typing_hooks)
+        var.set_type(ty)
+        index_ty = ty.typing_hooks.get_tensor_like_type(ty.index_dtype, ())
+
+        def make_shape_or_stride_param(param_name: str, axis: int, kind: str):
+            ret = var.ctx.make_var(f"{param_name}_{kind}{axis}")
+            ret.set_type(index_ty)
+            return ret
+
+        base_ptr = var.ctx.make_var(var.name + "_ptr")
+        base_ptr.set_type(var.ctx.typing_hooks.get_tensor_like_type(
+            pointer_dtype(ty.dtype, ty.memory_space), ()))
+        shape_params = tuple(
+            make_shape_or_stride_param(var.name, i, "shape") for i in range(ty.ndim))
+        stride_params = tuple(
+            make_shape_or_stride_param(var.name, i, "stride") for i in range(ty.ndim))
+
+        set_array_value(var, base_ptr, shape_params, stride_params)
+        nonconstant_flat_vars.append(((base_ptr, *shape_params, *stride_params), constraint))
+        return
     elif isinstance(constraint, ListConstraint):
         assert isinstance(constraint.element, ArrayConstraint)
         array_ann = None if annotation.list is None else annotation.list.element
         array_ty = _get_array_ty(constraint.element, array_ann, path, var.ctx.typing_hooks)
         ty = ListTy(array_ty)
+        var.set_type(ty)
+        [flat_vars] = flatten_block_parameters([var])
+        nonconstant_flat_vars.append((flat_vars, constraint))
+        return
     else:
         raise _make_constraint_error(f"Unsupported constraint type"
                                      f" '{type(constraint).__name__}'.", path)
 
     var.set_type(ty)
-    [flat_vars] = flatten_block_parameters([var])
-    nonconstant_flat_vars.append((flat_vars, constraint))
+    assert not ty.is_aggregate()
+    nonconstant_flat_vars.append(((var,), constraint))
 
 
 def _make_constraint_error(message: str, path: ParameterPath):

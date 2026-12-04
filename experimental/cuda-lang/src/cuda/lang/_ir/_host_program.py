@@ -13,11 +13,11 @@ from cuda.tile._ir.arithmetic_ops import (
     UNARY_BOOL_INT,
     binary_bitwise_tensorlike_raw
 )
-from cuda.tile._ir.core_ops import TypedConst, Assign, loosely_typed_const, strictly_typed_const
-from cuda.lang._ir.type import ScalarTy
-from cuda.tile._ir.ops import (
-    AssumeBounded, AssumeDivBy,
+from cuda.tile._ir.core_ops import (
+    AssumeBounded, TypedConst, Assign, loosely_typed_const, strictly_typed_const
 )
+from cuda.lang._ir.type import ScalarTy
+from cuda.tile._ir.ops import AssumeDivBy
 from cuda.tile._datatype import int32, int64
 
 HostOpcode = Literal["Const", "KernelArgI32", "KernelArgI64", "Mul", "Add", "RoundUpToPow2"]

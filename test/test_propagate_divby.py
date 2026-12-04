@@ -106,7 +106,7 @@ def test_static_shape_seed_from_array_arg():
 
     body = get_ir(kernel, (array_arg(ndim=2, shape_const=(16, None), stride_const=(None, 1)),))
     [view] = [op for op in body.traverse() if isinstance(op, MakeTensorView)]
-    static_dim = view.result_var.get_aggregate().shape[0]
+    static_dim = view.shape[0]
     # All shapes are operands; the static one is a (front-end) constant operand.
     assert len(view.shape) == 2
     assert static_dim.is_constant()
@@ -120,7 +120,7 @@ def test_shape_constant_without_annotation_is_dynamic():
     body = get_ir(kernel, (array_arg(ndim=2, shape_const=(16, None), stride_const=(None, 1)),))
     [view] = [op for op in body.traverse() if isinstance(op, MakeTensorView)]
     assert len(view.shape) == 2
-    assert not view.result_var.get_aggregate().shape[0].is_constant()
+    assert not view.shape[0].is_constant()
 
 
 def test_unconstarined_array():
@@ -129,7 +129,7 @@ def test_unconstarined_array():
         ct.store(x, (0,), t)
 
     body = get_ir(kernel, (array_arg(),))
-    assert get_op_divby(body, MakeTensorView) == [{}]
+    assert get_op_divby(body, MakeTensorView) == [{}, {}]
 
 
 # --- ct.assume_divisible_by ---
@@ -294,7 +294,7 @@ def test_for_loop_different_vars():
         array_arg(base_div=32),
         array_arg(base_div=8),
     ))
-    assert get_op_divby(body, MakeTensorView) == [{'base_ptr': 8}]
+    assert get_op_divby(body, MakeTensorView) == [{'base_ptr': 8}, {'base_ptr': 8}]
 
 
 def test_while_loop_different_vars():
@@ -316,7 +316,7 @@ def test_while_loop_different_vars():
         array_arg(base_div=8),
         array_arg(base_div=4),
     ))
-    assert get_op_divby(body, MakeTensorView) == [{'base_ptr': 4}, {'base_ptr': 8}]
+    assert get_op_divby(body, MakeTensorView) == [{'base_ptr': 4}, {'base_ptr': 8}, {'base_ptr': 8}]
 
 
 # --- Slice propagation ---
@@ -331,7 +331,7 @@ def test_slice_offset_zero(stride_const):
     body = get_ir(kernel, (array_arg(base_div=32, stride_const=stride_const),))
     # A constant sliced extent is specialized to a static dim, so it is not a
     # dynamic operand carrying an `assume_divisible_by`.
-    assert get_op_divby(body, MakeTensorView) == [{"base_ptr": 32}]
+    assert get_op_divby(body, MakeTensorView) == [{"base_ptr": 32}, {"base_ptr": 32}]
 
 
 @pytest.mark.parametrize("stride_const", [(1,), (None,)])
@@ -341,7 +341,7 @@ def test_slice_offset_aligned(stride_const):
         ct.store(y, (0,), ct.load(y, (0,), (1,)))
 
     body = get_ir(kernel, (array_arg(base_div=32, stride_const=stride_const),))
-    assert get_op_divby(body, MakeTensorView) == [{"base_ptr": 32}]
+    assert get_op_divby(body, MakeTensorView) == [{"base_ptr": 32}, {"base_ptr": 32}]
 
 
 @pytest.mark.parametrize("stride_const", [(1,), (None,)])
@@ -351,7 +351,7 @@ def test_slice_offset_unaligned(stride_const):
         ct.store(y, (0,), ct.load(y, (0,), (1,)))
 
     body = get_ir(kernel, (array_arg(base_div=32, stride_const=stride_const),))
-    assert get_op_divby(body, MakeTensorView) == [{"base_ptr": 4}]
+    assert get_op_divby(body, MakeTensorView) == [{"base_ptr": 4}, {"base_ptr": 4}]
 
 
 @pytest.mark.parametrize("stride_const", [(1,), (None,)])
@@ -437,7 +437,7 @@ def test_list_array_divby():
             ct.store(item, (0,), t)
 
     body = get_ir(kernel, (list_arg(arr_base_div=8), const_arg(10)))
-    assert get_op_divby(body, MakeTensorView) == [{'base_ptr': 8}]
+    assert get_op_divby(body, MakeTensorView) == [{}, {'base_ptr': 8}, {'base_ptr': 8}]
 
 
 # --- List divby through block boundaries ---
@@ -456,7 +456,7 @@ def test_list_divby_through_if_else():
         list_arg(arr_base_div=32),
         list_arg(arr_base_div=16),
     ))
-    assert get_op_divby(body, MakeTensorView) == [{'base_ptr': 16}]
+    assert get_op_divby(body, MakeTensorView) == [{}, {'base_ptr': 16}, {'base_ptr': 16}]
 
 
 def test_list_divby_through_loop():
@@ -473,7 +473,7 @@ def test_list_divby_through_loop():
         list_arg(arr_base_div=8),
         const_arg(5),
     ))
-    assert get_op_divby(body, MakeTensorView) == [{'base_ptr': 8}]
+    assert get_op_divby(body, MakeTensorView) == [{}, {'base_ptr': 8}, {'base_ptr': 8}]
 
 
 def test_use_assumed_var_after_block():

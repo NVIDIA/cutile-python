@@ -5,7 +5,6 @@
 from typing import Sequence, Iterator
 
 from cuda.tile._ir.ir import Var, Builder
-from cuda.tile._ir.op_impl import ImplRegistry
 from cuda.tile._ir.type import Type, InvalidType
 
 
@@ -87,9 +86,4 @@ def _unflatten_proper_aggregate(flattened_iter: Iterator[Var], nominal: Type, ac
                   for item_nominal, item_actual
                   in zip(nominal_item_types, actual.aggregate_item_types(), strict=True))
     val = nominal.make_aggregate_value(items)
-
-    impl = ImplRegistry.get_current().unflatten_aggregate_implementations.get(type(nominal))
-    if impl is None:
-        return Builder.get_current().make_aggregate(val, nominal, result_var=result_var)
-    else:
-        return impl(val, nominal, result_var)
+    return Builder.get_current().make_aggregate(val, nominal, result_var=result_var)

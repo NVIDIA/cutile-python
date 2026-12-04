@@ -42,16 +42,16 @@ from cuda.tile._ir.arithmetic_ops import (
 )
 from cuda.tile._ir.static_eval_ops import static_eval_impl_registry
 from cuda.tile._ir.ops import (
-    AssumeBounded,
     AssumeDivBy,
     MakeTensorView,
     PointerOffset,
     TilePrintf,
-    array_impl_registry, make_array_value_with_constants,
+    array_impl_registry
 )
 from cuda.tile._ir.arithmetic_ops import astype
 from cuda.tile._ir.core_ops import (
     Assign,
+    AssumeBounded,
     build_tuple,
     loosely_typed_const,
     strictly_typed_const,
@@ -70,8 +70,7 @@ from cuda.tile._ir.control_flow_ops import (
     return_,
     MakeDummy,
 )
-from cuda.tile._ir.ir import MemoryEffect, make_aggregate, add_operation_variadic, Builder, \
-    successor
+from cuda.tile._ir.ir import MemoryEffect, make_aggregate, add_operation_variadic, successor
 from cuda.lang._exception import TypeCheckingError
 import cuda.lang._datatype as datatype
 from cuda.tile._datatype import (
@@ -987,12 +986,6 @@ def _call_foreign_function_impl(func: Var, return_type: Var, parameters: Var):
             function_name=function_name,
             operands_=parameters,
         )
-
-
-@cuda_lang_impl_registry.unflatten_aggregate_impl(ArrayTy)
-def _unflatten_aggregate_array_impl(val: ArrayValue, ty: ArrayTy, result_var: Var | None):
-    val = make_array_value_with_constants(val, ty)
-    return Builder.get_current().make_aggregate(val, ty, result_var=result_var)
 
 
 __all__ = (

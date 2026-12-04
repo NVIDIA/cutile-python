@@ -23,7 +23,7 @@ from cuda.tile._exception import Loc, TileValueError, TypeCheckingError
 from cuda.tile._execution import is_static_def
 from cuda.tile._ir import hir_stubs, hir
 from cuda.tile._ir.ir import Operation, attribute, Var, Builder, make_aggregate, operand, \
-    MemoryEffect, add_operation_variadic
+    MemoryEffect, add_operation_variadic, add_operation
 from cuda.tile._ir.op_impl import ImplRegistry, require_dataclass_type, require_constant_str, \
     OverloadNotFoundError, WILDCARD, require_signed_integer_scalar_type, require_constant_slice, \
     PrintfValidator, ensure_string_or_formatted_string, require_tuple_type
@@ -34,7 +34,7 @@ from cuda.tile._ir.type import Type, DTypeSpec, TensorLikeTy, TupleTy, TupleValu
     RangeIterType, RangeValue, TypeTy, ModuleTy, NONE, SliceType, StringTy, FormattedStringTy, \
     StringFormat, FormattedStringValue, FormattedPiece, DictTy, DictValue, EnumTy, TokenTy, \
     FunctionTy, GeneratorContextManagerTy, ContextManagerState, GeneratorContextManagerValue, \
-    NotImplementedTy, SliceValue
+    NotImplementedTy, SliceValue, ArrayValue, ArrayTy
 from cuda.tile._ir.typing_support import type_of_constant_python_value, \
     loose_type_of_constant_python_value, get_dataclass_info, \
     create_dataclass_instance, find_method, dataclass_has_default_repr, dataclass_has_default_cmp
@@ -1458,3 +1458,54 @@ async def enter_context_generator_impl(manager: Var[GeneratorContextManagerTy]):
 
     mgr_ty.state.exit_callback = exit_callback
     return yielded.value
+
+
+@dataclass(eq=False)
+class AssumeBounded(Operation, opcode="assume_bounded"):
+    lower_bound: int | None = attribute()
+    upper_bound: int | None = attribute()
+    x: Var = operand()
+
+    @override
+    def generate_bytecode(self, ctx: BytecodeContext) -> bc.Value:
+        x = ctx.get_value(self.x)
+        type_id = ctx.typeid_of(self.result_var)
+        pred = bc.Bounded(lb=self.lower_bound, ub=self.upper_bound)
+        return bc.encode_AssumeOp(ctx.builder, type_id, x, pred)
+
+    def generate_llvm(self, ctx):
+        # TODO: generate an actual assume op?
+        return ctx.value(self.x)
+
+
+def assume_bounded(x: Var, lower_bound: int | None, upper_bound: int | None) -> Var:
+    return add_operation(AssumeBounded, x.get_type(), x=x,
+                         lower_bound=lower_bound, upper_bound=upper_bound)
+
+
+def make_array_value(ty: ArrayTy,
+                     base_ptr: Var,
+                     shape: tuple[Var, ...],
+                     strides: tuple[Var, ...]):
+    ret = base_ptr.ctx.make_temp()
+    ret.set_type(ty)
+    set_array_value(ret, base_ptr, shape, strides)
+    return ret
+
+
+def set_array_value(var: Var[ArrayTy],
+                    base_ptr: Var,
+                    shape: tuple[Var, ...],
+                    strides: tuple[Var, ...]):
+    def get_array_shape_or_stride(x, s):
+        if s is None:
+            return assume_bounded(x, 0, None)
+        else:
+            return strictly_typed_const(s, x.get_type())
+
+    ty = var.get_type()
+    array_shape = tuple(get_array_shape_or_stride(x, s)
+                        for x, s in zip(shape, ty.shape, strict=True))
+    array_strides = tuple(get_array_shape_or_stride(x, s)
+                          for x, s in zip(strides, ty.strides, strict=True))
+    var.set_aggregate(ArrayValue(base_ptr, array_shape, array_strides))

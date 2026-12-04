@@ -8,18 +8,21 @@ from math import gcd
 from typing import Dict, Sequence, TypeVar, Generic, Any
 
 from cuda.tile._ir.ops_utils import get_dtype
-from cuda.tile._ir.type import ListValue, TensorLikeTy, TileTy
+from cuda.tile._ir.type import TensorLikeTy, TileTy
 from cuda.tile._datatype import is_integral, PointerInfo
 from cuda.tile._ir.ir import Var, Block
 from cuda.tile._ir.arithmetic_ops import (
     TileBroadcast, TileAsType, RawBinaryArithmeticOperation
 )
-from cuda.tile._ir.core_ops import TypedConst, Assign, canonicalize_const_value_for_type
+from cuda.tile._ir.core_ops import (
+    TypedConst, Assign, canonicalize_const_value_for_type, AssumeBounded
+)
 from cuda.tile._ir.arithmetic_ops import Unary
 from cuda.tile._ir.ops import GetArrayListItem, \
     EndBranch, PointerOffset, \
-    TileReshape, TilePermute, AssumeDivBy, TileReduce, TileScan, AssumeBounded, \
-    ForeignPointerCast
+    TileReshape, TilePermute, AssumeDivBy, TileReduce, TileScan, \
+    ForeignPointerCast, MakeTensorView, MakePartitionView, MakeStridedView, \
+    MakeGatherScatterView
 from cuda.tile._ir.control_flow_ops import Loop, IfElse, Continue, Break
 from cuda.tile.compilation._signature import ParameterConstraint, \
     ArrayConstraint, ListConstraint, TupleConstraint, ScalarConstraint, PointerConstraint
@@ -283,12 +286,15 @@ def _analyze_aliases_in_block(block: Block,
             new_pred = state.tracker[op.x].replace(div_by=op.divisor)
             state.tracker.update(op.result_var, new_pred)
             state.list_array_tracker.propagate(op.x, op.result_var)
+        elif isinstance(op, MakeTensorView):
+            state.propagate(op.base_ptr, op.result_var)
+        elif isinstance(op, MakePartitionView | MakeStridedView | MakeGatherScatterView):
+            state.propagate(op.tensor_view, op.result_var)
         elif isinstance(op, GetArrayListItem):
             # TODO: more granular array list get item alias analysis
             # Propagate to the base pointer of the array
-            list_val = op.x.get_aggregate()
-            assert isinstance(list_val, ListValue)
-            arr_predicates = state.list_array_tracker[list_val.base_ptr]
+            pv = op.partition_view
+            arr_predicates = state.list_array_tracker[pv]
             for i, var in enumerate(op.result_vars):
                 state.tracker.update(var, arr_predicates[i])
                 state.list_array_tracker.update(var, ALWAYS_TRUE_AGG_PREDICATE)

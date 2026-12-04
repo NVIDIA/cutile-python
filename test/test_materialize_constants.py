@@ -7,7 +7,7 @@ import cuda.tile as ct
 from cuda.tile._cext import CallingConvention
 from cuda.tile._compile import compile_tile
 from cuda.tile._ir.core_ops import TypedConst
-from cuda.tile._ir.ops import MakeTensorView
+from cuda.tile._ir.ops import MakeTensorView, MakePartitionView, TileStore
 from cuda.tile._ir.ops_utils import get_dtype
 from cuda.tile.compilation import (
     ArrayConstraint,
@@ -24,6 +24,16 @@ def _get_defined_op(body, name: str):
         for var in op.result_vars
     }
     return definitions[name]
+
+
+# Returns the MakeTensorView of the only store in the kernel
+def _get_store_tensor_view(body) -> MakeTensorView:
+    [store] = [op for op in body.traverse() if isinstance(op, TileStore)]
+    partition_view = _get_defined_op(body, store.view.name)
+    assert isinstance(partition_view, MakePartitionView)
+    tensor_view = _get_defined_op(body, partition_view.tensor_view.name)
+    assert isinstance(tensor_view, MakeTensorView)
+    return tensor_view
 
 
 def test_unannotated_unit_stride_is_materialized():
@@ -47,10 +57,10 @@ def test_unannotated_unit_stride_is_materialized():
         kernel, [signature], return_final_ir=True, return_cubin=False
     ).final_ir
 
-    [view] = [op for op in body.traverse() if isinstance(op, MakeTensorView)]
+    view = _get_store_tensor_view(body)
 
-    # No ArrayAnnotation is present, so the array strides stays dynamic.
-    assert view.result_var.get_type().strides == (None, None)
+    # No ArrayAnnotation is present, so the stride is a dynamic parameter
+    # that only becomes a constant through materialization.
     inner_stride_defined_op = _get_defined_op(body, view.strides[1].name)
     assert isinstance(inner_stride_defined_op, TypedConst)
     assert inner_stride_defined_op.value == 1
@@ -84,9 +94,8 @@ def test_unannotated_unit_stride_is_materialized_in_nested_block():
         kernel, [signature], return_final_ir=True, return_cubin=False
     ).final_ir
 
-    [view] = [op for op in body.traverse() if isinstance(op, MakeTensorView)]
+    view = _get_store_tensor_view(body)
     assert view not in body.operations
-    assert view.result_var.get_type().strides == (None,)
 
     stride_defined_op = _get_defined_op(body, view.strides[0].name)
     assert isinstance(stride_defined_op, TypedConst)

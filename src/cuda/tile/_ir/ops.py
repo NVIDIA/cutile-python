@@ -34,11 +34,11 @@ from .cast_ops import implicit_cast
 from .control_flow_ops import Loop, IfElse, control_flow_impl_registry, EndBranch
 from .core_ops import loosely_typed_const, strictly_typed_const, build_tuple, bind_method, \
     sym2var, core_impl_registry, print_impl, TilePrintf, tuple_item, comparison_operator_impl, \
-    build_slice
+    build_slice, make_array_value
 from .static_eval_ops import static_eval_impl_registry
 from .type import (
     TupleValue, ArrayValue, ListValue, TiledViewValue, RawArrayMemoryValue,
-    IndexSliceValue
+    IndexSliceValue, TensorViewTy
 )
 from .op_impl import (
     ImplRegistry, is_scalar, require_constant_int, require_constant_int_tuple,
@@ -69,9 +69,8 @@ from cuda.tile._datatype import (
     DType, is_integral, is_float, is_signed, is_boolean, PointerInfo,
 )
 from cuda.tile._ir2bytecode import (
-    BytecodeContext, typeid, view_typeid,
-    generate_bytecode_for_block, get_list_item_repr_size_in_words,
-    get_list_partition_view_tile_size, tensor_view_typeid, tensor_view_typeid_for_list, dtype_typeid
+    BytecodeContext, typeid, view_typeid, generate_bytecode_for_block,
+    get_list_partition_view_tile_size, tensor_view_typeid, dtype_typeid
 )
 import cuda.tile._bytecode as bc
 from cuda.tile._bytecode.version import BytecodeVersion
@@ -244,17 +243,14 @@ def getitem_tile_impl(object: Var, key: Var) -> Var:
 
 @dataclass(eq=False)
 class GetArrayListItem(Operation, opcode="get_array_list_item"):
-    x: Var = operand()
+    partition_view: Var = operand()
     index: Var = operand()
 
     @override
     def generate_bytecode(self, ctx: BytecodeContext):
-        list_ty = ctx.typeof(self.x)
-        assert isinstance(list_ty, ListTy)
-
         # First, load a (1 x item_tile_size) tile that represents the item
-        partition_view = ctx.get_value(self.x)
-        item_size = get_list_item_repr_size_in_words(list_ty.item_type)
+        partition_view = ctx.get_value(self.partition_view)
+        item_size = len(self.result_vars)
         item_tile_size = get_list_partition_view_tile_size(item_size)
         pv_tile_type_id = ctx.type_table.tile(ctx.type_table.I64, (1, item_tile_size))
         index = ctx.get_value(self.index)
@@ -276,12 +272,9 @@ class GetArrayListItem(Operation, opcode="get_array_list_item"):
             inbounds=(False, False)
         )
 
-        item_typeid_tuple = tuple(typeid(ctx.type_table, ty)
-                                  for ty in list_ty.item_type.flatten_aggregate())
+        item_typeid_tuple = tuple(typeid(ctx.type_table, r.get_type()) for r in self.result_vars)
 
         # Next, unpack the tile into individual values that represent the item
-        assert isinstance(list_ty.item_type, ArrayTy)
-        assert len(item_typeid_tuple) == item_size
 
         # Extract and reshape each element of the (1 x item_tile_size) tile
         # as a separate i64 scalar
@@ -298,14 +291,17 @@ class GetArrayListItem(Operation, opcode="get_array_list_item"):
         )
 
         # Cast each of the i64 words to appropriate types
-        if list_ty.item_type.index_dtype.bitwidth >= 64:
-            # Already i64, no truncation needed
-            shape_stride_results = list(extracted_words[1:])
+        if len(self.result_vars) > 1:
+            if self.result_vars[1].get_type().tensor_dtype().bitwidth >= 64:
+                # Already i64, no truncation needed
+                shape_stride_results = list(extracted_words[1:])
+            else:
+                shape_stride_results = [
+                    bc.encode_TruncIOp(ctx.builder, ty_id, w, bc.IntegerOverflow.NONE)
+                    for ty_id, w in zip(item_typeid_tuple[1:], extracted_words[1:], strict=True)
+                ]
         else:
-            shape_stride_results = [
-                bc.encode_TruncIOp(ctx.builder, ty_id, w, bc.IntegerOverflow.NONE)
-                for ty_id, w in zip(item_typeid_tuple[1:], extracted_words[1:], strict=True)
-            ]
+            shape_stride_results = ()
 
         return (
             # Cast the first word to data pointer
@@ -328,9 +324,41 @@ def getitem_list_impl(object: Var, key: Var) -> Var:
         raise TileTypeError(f"Indexing a list of {list_ty.item_type} is not implemented")
 
     flat_types = tuple(item_ty.flatten_aggregate())
-    flat_results = add_operation_variadic(GetArrayListItem, flat_types, x=object, index=key)
-    [ret] = unflatten_aggregates(flat_results, (item_ty,), (item_ty,))
-    return ret
+
+    list_val = object.get_aggregate()
+    assert isinstance(list_val, ListValue)
+
+    item_size = len(flat_types)
+    item_size_var = strictly_typed_const(item_size, list_val.length.get_type())
+    one_var = strictly_typed_const(1, list_val.length.get_type())
+    tensor_view = add_operation(MakeTensorView, TensorViewTy(),
+                                base_ptr=list_val.base_ptr,
+                                shape=(list_val.length, item_size_var),
+                                strides=(item_size_var, one_var))
+
+    # On padding value:
+    # We intentionally choose to have padding_value UNDETERMINED, such that
+    # reading a list out of bound results in undefined memref.
+    # A safer choice is to have zero padding, which result in a zero shaped
+    # memref which cannot be written to, but we do not want user to rely
+    # on the consequence of this specific implementation.
+    # Another alternative is to use a different encoding the shape/stride
+    # such that zero padding will end up being FFFFF once read back. This way
+    # out of bound access of list[array] will result in a memref at 0x0 with 0xFFFF
+    # shape and stride, such that when there is accidental write to it, guarantees
+    # illegal memory access.
+    pv_tile_shape = 1, get_list_partition_view_tile_size(item_size)
+    pv_ty = PartitionViewTy(
+            tile_shape=pv_tile_shape, order=(0, 1), padding_mode=PaddingMode.UNDETERMINED)
+    pv = add_operation(MakePartitionView, pv_ty, tensor_view=tensor_view)
+
+    flat_results = add_operation_variadic(GetArrayListItem, flat_types,
+                                          partition_view=pv, index=key)
+
+    loaded_arr = item_ty.make_aggregate_value(flat_results)
+    assert isinstance(loaded_arr, ArrayValue)
+
+    return make_array_value(item_ty, loaded_arr.base_ptr, loaded_arr.shape, loaded_arr.strides)
 
 
 # ===========================================================================================
@@ -530,12 +558,7 @@ def array_from_foreign_impl(pointer: Var, shape: Var, strides: Var) -> Var:
         typing_hooks=pointer.ctx.typing_hooks,
         index_dtype=index_dtype,
     )
-    [ret] = unflatten_aggregates(
-        (base_ptr, *shape_vars, *stride_vars),
-        (array_ty,),
-        (array_ty,),
-    )
-    return ret
+    return make_array_value(array_ty, base_ptr, shape_vars, stride_vars)
 
 
 # ===========================================================================================
@@ -668,7 +691,7 @@ def _static_extent(ctx: BytecodeContext, var: Var) -> int | None:
 
 def _lower_tensor_view_extents(
         ctx: BytecodeContext,
-        array_ty: ArrayTy,
+        dtype: DType,
         shape: tuple[Var, ...],
         strides: tuple[Var, ...],
 ) -> tuple[bc.TypeId, tuple[bc.Value, ...], tuple[bc.Value, ...]]:
@@ -679,8 +702,8 @@ def _lower_tensor_view_extents(
 
     bits_per_16_bytes = 16 * 8
     singleton_stride_divisor = (
-        bits_per_16_bytes // array_ty.dtype.bitwidth
-        if bits_per_16_bytes % array_ty.dtype.bitwidth == 0 else 1
+        bits_per_16_bytes // dtype.bitwidth
+        if bits_per_16_bytes % dtype.bitwidth == 0 else 1
     )
 
     for shape_var, stride_var in zip(shape, strides, strict=True):
@@ -708,7 +731,7 @@ def _lower_tensor_view_extents(
             dynamic_strides.append(dynamic_stride)
 
     view_type_id = tensor_view_typeid(
-        ctx.type_table, array_ty, tuple(static_shape), tuple(static_strides))
+        ctx.type_table, dtype, tuple(static_shape), tuple(static_strides))
     return (
         view_type_id,
         tuple(dynamic_shape),
@@ -718,16 +741,17 @@ def _lower_tensor_view_extents(
 
 @dataclass(eq=False)
 class MakeTensorView(Operation, opcode="make_tensor_view"):
-    base_ptr: Var = operand()
+    base_ptr: Var[TileTy] = operand()
     shape: tuple[Var, ...] = operand()
     strides: tuple[Var, ...] = operand()
 
     @override
     def generate_bytecode(self, ctx: BytecodeContext) -> bc.Value:
-        array_ty: ArrayTy = self.result_var.get_type()
+        pointer_dtype = self.base_ptr.get_type().dtype
+        dtype = PointerInfo(pointer_dtype).pointee_dtype
         view_type_id, dynamic_shape, dynamic_strides = _lower_tensor_view_extents(
-            ctx, array_ty, self.shape, self.strides)
-        ctx.set_array_tv_id(self.result_var, view_type_id)
+            ctx, dtype, self.shape, self.strides)
+        ctx.set_tensor_view_type_id(self.result_var, view_type_id)
         return bc.encode_MakeTensorViewOp(
             ctx.builder,
             result_type=view_type_id,
@@ -772,59 +796,6 @@ def assume_divisible_by_impl(x: Var, divisor: Var) -> Var:
         raise TileTypeError(
             f"`assume_divisible_by` requires a positive divisor, got {divisor_val}")
     return assume_div_by(x, divisor_val)
-
-
-@dataclass(eq=False)
-class AssumeBounded(Operation, opcode="assume_bounded"):
-    lower_bound: int | None = attribute()
-    upper_bound: int | None = attribute()
-    x: Var = operand()
-
-    @override
-    def generate_bytecode(self, ctx: BytecodeContext) -> bc.Value:
-        x = ctx.get_value(self.x)
-        type_id = ctx.typeid_of(self.result_var)
-        pred = bc.Bounded(lb=self.lower_bound, ub=self.upper_bound)
-        return bc.encode_AssumeOp(ctx.builder, type_id, x, pred)
-
-    def generate_llvm(self, ctx):
-        # TODO: generate an actual assume op?
-        return ctx.value(self.x)
-
-
-def assume_bounded(x: Var, lower_bound: int | None, upper_bound: int | None) -> Var:
-    return add_operation(AssumeBounded, x.get_type(), x=x,
-                         lower_bound=lower_bound, upper_bound=upper_bound)
-
-
-@dataclass(eq=False)
-class MakeListView(Operation, opcode="make_list_view"):
-    base_ptr: Var = operand()
-    length: Var = operand()
-
-    def generate_bytecode(self, ctx: "BytecodeContext"):
-        ty = self.result_var.get_type()
-        assert isinstance(ty, ListTy)
-        item_size = get_list_item_repr_size_in_words(ty.item_type)
-        tv_ty = tensor_view_typeid_for_list(ctx.type_table, item_size)
-        pv_tile_shape = 1, get_list_partition_view_tile_size(item_size)
-        # On padding value:
-        # We intentionally choose to have padding_value Missing, such that
-        # reading a list out of bound results in undefined memref
-        # A safer choice is to have zero padding, which result in a zero shaped
-        # memref which cannot be written to, but we do not want user to rely
-        # on the consequence of this specific implementation.
-        # Another alternative is to use a different encoding the shape/stride
-        # such that zero padding will end up being FFFFF once read back. This way
-        # out of bound access of list[array] will result in a memref at 0x0 with 0xFFFF
-        # shape and stride, such that when there is accidental write to it, guarantees
-        # illegal memory access.
-        pv_ty = ctx.type_table.partition_view(pv_tile_shape, tv_ty, [0, 1],
-                                              bc.PaddingValue.Missing)
-        ptr = ctx.get_value(self.base_ptr)
-        length = ctx.get_value(self.length)
-        tv = bc.encode_MakeTensorViewOp(ctx.builder, tv_ty, ptr, [length], [])
-        return bc.encode_MakePartitionViewOp(ctx.builder, pv_ty, tv)
 
 
 @dataclass(eq=False)
@@ -893,11 +864,7 @@ def array_slice_impl(self: Var, axis: Var, start: Var, stop: Var) -> Var:
         axis_new_shape if i == const_axis else s for i, s in enumerate(array_val.shape)
     )
 
-    [ret] = unflatten_aggregates(
-        (new_base_ptr,) + new_shape + array_val.strides,
-        (new_array_ty,), (new_array_ty,)
-    )
-    return ret
+    return make_array_value(new_array_ty, new_base_ptr, new_shape, array_val.strides)
 
 
 def _check_load_store_hints(latency_value: int | None, allow_tma_value: bool | None = None) -> None:
@@ -911,52 +878,48 @@ def _check_load_store_hints(latency_value: int | None, allow_tma_value: bool | N
 
 @dataclass(eq=False)
 class MakePartitionView(Operation, opcode="make_partition_view"):
-    array: Var = operand()
+    tensor_view: Var[TensorViewTy] = operand()
 
     @override
     def generate_bytecode(self, ctx: BytecodeContext) -> bc.Value:
         partition_view_ty = self.result_var.get_type()
-        return bc.encode_MakePartitionViewOp(ctx.builder,
-                                             view_typeid(ctx.type_table, partition_view_ty,
-                                                         ctx.get_array_tv_id(self.array)),
-                                             ctx.get_value(self.array))
+        return bc.encode_MakePartitionViewOp(
+            ctx.builder,
+            view_typeid(ctx.type_table, partition_view_ty,
+                        ctx.get_tensor_view_type_id(self.tensor_view)),
+            ctx.get_value(self.tensor_view)
+        )
 
 
-def _make_partition_view(array: Var, tile_shape: Sequence[int],
+def _make_partition_view(tensor_view: Var, tile_shape: Sequence[int],
                          order: Sequence[int],
                          padding_mode: PaddingMode) -> Var:
-    array_ty = array.get_type()
-    assert isinstance(array_ty, ArrayTy)
-    view_ty = PartitionViewTy(array_ty, tuple(tile_shape), tuple(order), padding_mode)
-    ret = add_operation(MakePartitionView, view_ty, array=array)
-    ret.set_aggregate(array.get_aggregate())
-    return ret
+    view_ty = PartitionViewTy(tuple(tile_shape), tuple(order), padding_mode)
+    return add_operation(MakePartitionView, view_ty, tensor_view=tensor_view)
 
 
 @dataclass(eq=False)
 class MakeStridedView(Operation, opcode="make_strided_view"):
-    array: Var = operand()
+    tensor_view: Var = operand()
 
     @override
     def generate_bytecode(self, ctx: BytecodeContext) -> bc.Value:
         strided_view_ty = self.result_var.get_type()
-        return bc.encode_MakeStridedViewOp(ctx.builder,
-                                           view_typeid(ctx.type_table, strided_view_ty,
-                                                       ctx.get_array_tv_id(self.array)),
-                                           ctx.get_value(self.array))
+        return bc.encode_MakeStridedViewOp(
+            ctx.builder,
+            view_typeid(ctx.type_table, strided_view_ty,
+                        ctx.get_tensor_view_type_id(self.tensor_view)),
+            ctx.get_value(self.tensor_view)
+        )
 
 
-def _make_strided_view(array: Var, tile_shape: Sequence[int],
+def _make_strided_view(tensor_view: Var, tile_shape: Sequence[int],
                        traversal_steps: Sequence[int],
                        order: Sequence[int],
                        padding_mode: PaddingMode) -> Var:
-    array_ty = array.get_type()
-    assert isinstance(array_ty, ArrayTy)
-    view_ty = StridedViewTy(array_ty, tuple(tile_shape), tuple(traversal_steps),
+    view_ty = StridedViewTy(tuple(tile_shape), tuple(traversal_steps),
                             tuple(order), padding_mode)
-    ret = add_operation(MakeStridedView, view_ty, array=array)
-    ret.set_aggregate(array.get_aggregate())
-    return ret
+    return add_operation(MakeStridedView, view_ty, tensor_view=tensor_view)
 
 
 def _use_strided_view(traversal_steps: Optional[Sequence[int]],
@@ -964,39 +927,45 @@ def _use_strided_view(traversal_steps: Optional[Sequence[int]],
     return traversal_steps is not None and tuple(traversal_steps) != tuple(tile_shape)
 
 
+def _make_tensor_view(array: Var) -> Var:
+    val = array.get_aggregate()
+    assert isinstance(val, ArrayValue)
+    return add_operation(MakeTensorView, TensorViewTy(),
+                         base_ptr=val.base_ptr, shape=val.shape, strides=val.strides)
+
+
 def _materialize_tiled_view(array: Var,
                             tile_shape: Sequence[int],
                             order: Sequence[int],
                             padding_mode: PaddingMode,
                             traversal_steps: Optional[Sequence[int]]) -> Var:
+    tensor_view = _make_tensor_view(array)
     if _use_strided_view(traversal_steps, tile_shape):
-        return _make_strided_view(array, tile_shape, traversal_steps, order, padding_mode)
+        return _make_strided_view(tensor_view, tile_shape, traversal_steps, order, padding_mode)
 
-    return _make_partition_view(array, tile_shape, order, padding_mode)
+    return _make_partition_view(tensor_view, tile_shape, order, padding_mode)
 
 
 @dataclass(eq=False)
 class MakeGatherScatterView(Operation, opcode="make_gather_scatter_view"):
-    array: Var = operand()
+    tensor_view: Var = operand()
 
     @override
     def generate_bytecode(self, ctx: BytecodeContext) -> bc.Value:
         gs_view_ty = self.result_var.get_type()
-        return bc.encode_MakeGatherScatterViewOp(ctx.builder,
-                                                 view_typeid(ctx.type_table, gs_view_ty,
-                                                             ctx.get_array_tv_id(self.array)),
-                                                 ctx.get_value(self.array))
+        return bc.encode_MakeGatherScatterViewOp(
+            ctx.builder,
+            view_typeid(ctx.type_table, gs_view_ty,
+                        ctx.get_tensor_view_type_id(self.tensor_view)),
+            ctx.get_value(self.tensor_view))
 
 
 def make_gather_scatter_view(array: Var, tile_shape: Sequence[int],
                              sparse_dim: int,
                              padding_mode: PaddingMode) -> Var:
-    array_ty = array.get_type()
-    assert isinstance(array_ty, ArrayTy)
-    view_ty = GatherScatterViewTy(array_ty, tuple(tile_shape), sparse_dim, padding_mode)
-    ret = add_operation(MakeGatherScatterView, view_ty, array=array)
-    ret.set_aggregate(array.get_aggregate())
-    return ret
+    tensor_view = _make_tensor_view(array)
+    view_ty = GatherScatterViewTy(tuple(tile_shape), sparse_dim, padding_mode)
+    return add_operation(MakeGatherScatterView, view_ty, tensor_view=tensor_view)
 
 
 def _uniform_tuple(val: Any, *, rank: int):
@@ -1046,15 +1015,12 @@ class TileLoad(Operation, opcode="tile_load", memory_effect=MemoryEffect.LOAD):
     @override
     def generate_bytecode(self, ctx: BytecodeContext) -> tuple[bc.Value, bc.Value]:
         tile_type: TileTy = self.result_vars[0].get_type()
-        view_ty = self.view.get_type()
-        keep_i64 = (isinstance(view_ty, PartitionViewTy)
-                    and view_ty.array_ty.index_dtype.bitwidth > 32)
         res, res_token = bc.encode_LoadViewTkoOp(
             ctx.builder,
             tile_type=typeid(ctx.type_table, tile_type),
             result_token_type=ctx.type_table.Token,
             view=ctx.get_value(self.view),
-            index=ctx.index_tuple(self.index, keep_i64=keep_i64),
+            index=tuple(ctx.get_value(x) for x in self.index),
             token=None if self.token is None else ctx.get_value(self.token),
             memory_ordering_semantics=memory_order_to_bytecode[self.memory_order],
             memory_scope=memory_scope_to_bytecode[self.memory_scope],
@@ -1062,6 +1028,13 @@ class TileLoad(Operation, opcode="tile_load", memory_effect=MemoryEffect.LOAD):
             inbounds=self.inbounds or _uniform_tuple(False, rank=len(self.index)),
         )
         return res, res_token
+
+
+# Truncates the index items wider than 32 bits to int32
+def _truncate_index_to_i32(index_items: tuple[Var, ...]) -> tuple[Var, ...]:
+    return tuple(astype(idx, datatype.int32)
+                 if idx.get_type().tensor_dtype().bitwidth > 32 else idx
+                 for idx in index_items)
 
 
 def _tile_load_impl_inner(array: Var, index_items: tuple[Var, ...], shape: Sequence[int],
@@ -1081,6 +1054,8 @@ def _tile_load_impl_inner(array: Var, index_items: tuple[Var, ...], shape: Seque
     # doesn't overflow i32 in the backend's address computation.
     if array_ty.index_dtype.bitwidth > 32:
         index_items = tuple(astype(idx, array_ty.index_dtype) for idx in index_items)
+    else:
+        index_items = _truncate_index_to_i32(index_items)
 
     view = _materialize_tiled_view(array, broadcasted_shape, order, padding_mode,
                                    traversal_steps)
@@ -1205,15 +1180,12 @@ class TileStore(Operation, opcode="tile_store", memory_effect=MemoryEffect.STORE
 
     @override
     def generate_bytecode(self, ctx: BytecodeContext) -> bc.Value:
-        view_ty = self.view.get_type()
-        keep_i64 = (isinstance(view_ty, PartitionViewTy)
-                    and view_ty.array_ty.index_dtype.bitwidth > 32)
         return bc.encode_StoreViewTkoOp(
             ctx.builder,
             result_token_type=ctx.type_table.Token,
             tile=ctx.get_value(self.tile),
             view=ctx.get_value(self.view),
-            index=ctx.index_tuple(self.index, keep_i64=keep_i64),
+            index=tuple(ctx.get_value(x) for x in self.index),
             token=None if self.token is None else ctx.get_value(self.token),
             memory_ordering_semantics=memory_order_to_bytecode[self.memory_order],
             memory_scope=memory_scope_to_bytecode[self.memory_scope],
@@ -1239,6 +1211,8 @@ def _tile_store_impl_inner(array: Var, index_items: tuple[Var, ...], tile: Var,
     # doesn't overflow i32 in the backend's address computation.
     if array_ty.index_dtype.bitwidth > 32:
         index_items = tuple(astype(idx, array_ty.index_dtype) for idx in index_items)
+    else:
+        index_items = _truncate_index_to_i32(index_items)
 
     tile = reshape(tile, broadcasted_shape)
     view = _materialize_tiled_view(array, broadcasted_shape, order, PaddingMode.UNDETERMINED,
@@ -3615,7 +3589,7 @@ def load_advanced_impl(array: Var, indices: Var, padding_mode: Var,
     view = make_gather_scatter_view(array, tile_shape, sparse_dim, padding_mode_val)
     result, _token = add_operation_variadic(TileLoad,
                                             (TileTy(array_ty.dtype, tile_shape), TokenTy()),
-                                            view=view, index=gs_index,
+                                            view=view, index=_truncate_index_to_i32(gs_index),
                                             latency=latency_val, allow_tma=allow_tma_val)
     return result
 
@@ -3642,7 +3616,7 @@ def store_advanced_impl(array: Var, indices: Var, tile: Var,
 
     view = make_gather_scatter_view(array, tile_shape, sparse_dim, PaddingMode.UNDETERMINED)
     add_operation(TileStore, TokenTy(),
-                  view=view, index=gs_index, tile=tile,
+                  view=view, index=_truncate_index_to_i32(gs_index), tile=tile,
                   latency=latency_val, allow_tma=allow_tma_val)
 
 
@@ -3681,46 +3655,6 @@ class GridDependencyControlLaunchDependents(Operation,
 @impl(ct.grid_dependency_control_launch_dependents, min_version=BytecodeVersion.V_13_4)
 def grid_dependency_control_launch_dependents_impl():
     add_operation(GridDependencyControlLaunchDependents, TokenTy())
-
-
-def make_array_value_with_constants(val: ArrayValue, ty: ArrayTy) -> ArrayValue:
-    def get_all_shape_or_strides(val_shape_or_strides, ty_shape_or_strides):
-        shape_or_strides = []
-        for x, s in zip(val_shape_or_strides, ty_shape_or_strides, strict=True):
-            if s is None:
-                x = assume_bounded(x, 0, None)
-            else:
-                scalar_ty = ty.typing_hooks.get_tensor_like_type(
-                    ty.index_dtype, ()
-                )
-                x = strictly_typed_const(s, scalar_ty)
-            shape_or_strides.append(x)
-        return shape_or_strides
-
-    all_shape = get_all_shape_or_strides(val.shape, ty.shape)
-    all_strides = get_all_shape_or_strides(val.strides, ty.strides)
-    return ArrayValue(val.base_ptr, tuple(all_shape), tuple(all_strides))
-
-
-@tile_impl_registry.unflatten_aggregate_impl(ArrayTy)
-def _unflatten_aggregate_array_impl(val: ArrayValue, ty: ArrayTy, result_var: Var | None):
-    assert isinstance(val, ArrayValue)
-    base_ptr = val.base_ptr
-
-    val = make_array_value_with_constants(val, ty)
-    operands = dict(base_ptr=base_ptr, shape=val.shape, strides=val.strides)
-    ret = Builder.get_current().add_operation(MakeTensorView, ty, operands, result_var)
-    ret.set_aggregate(val)
-    return ret
-
-
-@tile_impl_registry.unflatten_aggregate_impl(ListTy)
-def _unflatten_aggregate_list_impl(val: ListValue, ty: ListTy, result_var: Var | None):
-    assert isinstance(val, ListValue)
-    operands = dict(base_ptr=val.base_ptr, length=val.length)
-    ret = Builder.get_current().add_operation(MakeListView, ty, operands, result_var)
-    ret.set_aggregate(val)
-    return ret
 
 
 tile_impl_registry.update(array_impl_registry)

@@ -645,31 +645,27 @@ class SymbolicArray(Symbol, Array):
         return f"<array[{ty.dtype}, ({shape_str})]>"
 
 
+# ============== TensorView Type ===============
+
+
+# This is a "fake" type. We don't really care because tensor views can't be propagated through
+# control flow anyway.
+@dataclass(frozen=True)
+class TensorViewTy(Type):
+    pass
+
+
 # ============== PartitionView Type ===============
 
 
 @dataclass(frozen=True)
 class PartitionViewTy(Type):
-    array_ty: ArrayTy
     tile_shape: tuple[int, ...]
     order: tuple[int, ...]
     padding_mode: PaddingMode
 
-    def is_aggregate(self) -> bool:
-        return True
-
-    def aggregate_item_types(self) -> tuple["Type", ...]:
-        return self.array_ty.aggregate_item_types()
-
-    def make_aggregate_value(self, items: tuple["Var", ...]) -> "AggregateValue":
-        return self.array_ty.make_aggregate_value(items)
-
-    @property
-    def dtype(self):
-        return self.array_ty.dtype
-
     def __str__(self):
-        return (f"PartitionView[{self.array_ty},tile_shape={self.tile_shape},order={self.order},"
+        return (f"PartitionView[tile_shape={self.tile_shape},order={self.order},"
                 f"padding_mode={self.padding_mode}]")
 
 
@@ -678,14 +674,13 @@ class PartitionViewTy(Type):
 
 @dataclass(frozen=True)
 class StridedViewTy(Type):
-    array_ty: ArrayTy
     tile_shape: tuple[int, ...]
     traversal_steps: tuple[int, ...]
     order: tuple[int, ...]
     padding_mode: PaddingMode
 
     def __str__(self):
-        return (f"StridedView[{self.array_ty},tile_shape={self.tile_shape},"
+        return (f"StridedView[tile_shape={self.tile_shape},"
                 f"traversal_steps={self.traversal_steps},order={self.order},"
                 f"padding_mode={self.padding_mode}]")
 
@@ -695,26 +690,12 @@ class StridedViewTy(Type):
 
 @dataclass(frozen=True)
 class GatherScatterViewTy(Type):
-    array_ty: ArrayTy
     tile_shape: tuple[int, ...]
     sparse_dim: int
     padding_mode: PaddingMode
 
-    def is_aggregate(self) -> bool:
-        return True
-
-    def aggregate_item_types(self) -> tuple["Type", ...]:
-        return self.array_ty.aggregate_item_types()
-
-    def make_aggregate_value(self, items: tuple["Var", ...]) -> "AggregateValue":
-        return self.array_ty.make_aggregate_value(items)
-
-    @property
-    def dtype(self):
-        return self.array_ty.dtype
-
     def __str__(self):
-        return (f"GatherScatterView[{self.array_ty},tile_shape={self.tile_shape},"
+        return (f"GatherScatterView[tile_shape={self.tile_shape},"
                 f"sparse_dim={self.sparse_dim},padding_mode={self.padding_mode}]")
 
 
