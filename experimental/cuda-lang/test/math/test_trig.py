@@ -280,6 +280,16 @@ def test_trig_fast_ftz(operation, reference):
     assert torch.equal(torch.signbit(output[zeros]), torch.signbit(expected[zeros]))
 
 
+def test_sin_reject():
+    def kernel():
+        cl.sin(cl.int32(5))
+
+    compile_kernel(kernel, raises=pytest.raises(
+        TypeCheckingError,
+        match="Expected scalar or vector to satisfy constraint is_unrestricted_float but got int32",
+    ))
+
+
 @pytest.mark.parametrize("operation", [cl.sin_fast, cl.cos_fast])
 @pytest.mark.parametrize("dtype,ftz,message", [
     (cl.float64, False, "{name} does not support float64 operands; use {standard} instead."),

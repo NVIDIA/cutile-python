@@ -72,20 +72,3 @@ def test_comparison(operation, python_op, dtype):
               (lhs, rhs, output, operator_output))
     assert output.cpu().tolist() == expected
     assert operator_output.cpu().tolist() == expected
-
-
-@pytest.mark.parametrize("operation", [python_op for _, python_op in _COMPARISONS])
-def test_comparison_bool_to_int(operation):
-    @cl.kernel
-    def kernel(lhs, rhs, output):
-        i = cl.thread_index(0)
-        output[i] = cl.int8(operation(lhs[i], rhs[i]))
-
-    # Each comparison produces both False and True, which must convert to 0 and 1.
-    lhs_values, rhs_values = [0, 1, 2], [1, 1, 1]
-    lhs, rhs = (torch.tensor(values, dtype=torch.int32, device="cuda")
-                for values in (lhs_values, rhs_values))
-    output = torch.empty(3, dtype=torch.int8, device="cuda")
-    expected = [int(operation(x, y)) for x, y in zip(lhs_values, rhs_values, strict=True)]
-    cl.launch(torch.cuda.current_stream(), (1,), (3,), kernel, (lhs, rhs, output))
-    assert output.cpu().tolist() == expected

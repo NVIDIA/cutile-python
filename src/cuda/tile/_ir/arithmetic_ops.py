@@ -155,15 +155,37 @@ class TileAsType(Operation, opcode="tile_astype"):
                              rounding_mode=self.rounding_mode)
 
     @override
-    def rewrite_before_llvm_gen(self):
+    def rewrite_for_all_backends(self):
         from_type = self.x.get_type()
         to_type = self.result_var.get_type()
         from_dtype = from_type.tensor_dtype()
         to_dtype = to_type.tensor_dtype()
 
-        # float16 <-> bfloat32 via an intermediate float32
-        if (from_dtype in (datatype.float16, datatype.bfloat16)
+        if (from_dtype != to_dtype
+                and from_dtype in (datatype.float16, datatype.bfloat16)
                 and to_dtype in (datatype.float16, datatype.bfloat16)):
+            from cuda.lang._target import TargetInfo
+
+            if TargetInfo.get_current().major >= 9:
+                from cuda.lang._ir.op_impl.core_api_impl import bitcast
+                from cuda.lang._ir.op_impl.inline_ptx_impl import inline_ptx
+                from cuda.lang._ir.op_impl.vector_impl import vector_elementwise_apply
+
+                # Use PTX until NVVM provides a supported direct conversion intrinsic.
+                mode = (self.rounding_mode or RoundingMode.RN).name.lower()
+                if to_dtype == datatype.float16:
+                    code = f"cvt.{mode}.f16.bf16 %0, %1;"
+                else:
+                    code = f"cvt.{mode}.bf16.f16 %0, %1;"
+
+                def convert_scalar(value):
+                    # MLIR inline PTX requires integer types for 16-bit registers.
+                    bits = bitcast(value, datatype.uint16)
+                    result, = inline_ptx(code, datatype.uint16, bits)
+                    return bitcast(result, to_dtype)
+
+                return vector_elementwise_apply(convert_scalar, self.x)
+            # Both formats widen exactly to FP32, so only the final conversion rounds.
             f32_value = astype(self.x, datatype.float32)
             return astype(f32_value, to_dtype, rounding_mode=self.rounding_mode)
 

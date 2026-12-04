@@ -10,7 +10,8 @@ import pytest
 import cuda.lang as cl
 import cuda.lang._datatype as datatype
 from cuda.tile import _cext
-from test.util import compile_kernel
+from cuda.lang.compilation import KernelSignature
+from test.util import compile_kernel, make_symbolic_tensor
 
 
 def test_tensor_map_descriptor_dtype():
@@ -125,3 +126,71 @@ def test_bitwise_not_bool_host(value, use_operator):
     result = ~x if use_operator else cl.bitwise_not(x)
     assert result.dtype == cl.bool_
     assert bool(result) == (not value)
+
+
+_INTEGER_DTYPES = (*datatype.signed_integral_dtypes, *datatype.unsigned_integral_dtypes)
+_CONVERSION_DTYPES = (cl.bool_, *_INTEGER_DTYPES, *datatype.arithmetic_float_dtypes)
+
+
+@pytest.mark.parametrize("from_dtype", _CONVERSION_DTYPES, ids=str)
+@pytest.mark.parametrize("to_dtype", _CONVERSION_DTYPES, ids=str)
+def test_type_conversions(from_dtype, to_dtype):
+    @cl.kernel
+    def kernel(input, output):
+        i = cl.thread_index(0)
+        result = to_dtype(input[i])
+        cl.static_assert(result.dtype == to_dtype)
+        output[i] = result
+
+    # Boolean inputs test numeric 0/1; 1 also distinguishes FP16/BF16 casts from bitcasts.
+    inputs = torch.tensor([0, 1, 2], dtype=datatype.to_torch_dtype(from_dtype), device="cuda")
+    output = torch.empty_like(inputs, dtype=datatype.to_torch_dtype(to_dtype))
+    expected = inputs.cpu().to(output.dtype)
+    cl.launch(torch.cuda.current_stream(), (1,), (inputs.numel(),), kernel, (inputs, output))
+    torch.testing.assert_close(output.cpu(), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("from_dtype,to_dtype,arch,expected_ptx,forbidden_ptx", [
+    (cl.float16, cl.bfloat16, 80,
+     ("cvt.f32.f16", "cvt.rn.bf16.f32"), "cvt.rn.bf16.f16"),
+    (cl.bfloat16, cl.float16, 80,
+     ("cvt.f32.bf16", "cvt.rn.f16.f32"), "cvt.rn.f16.bf16"),
+    (cl.float16, cl.bfloat16, 90,
+     "cvt.rn.bf16.f16", ("cvt.f32.f16", "cvt.rn.bf16.f32")),
+    (cl.bfloat16, cl.float16, 90,
+     "cvt.rn.f16.bf16", ("cvt.f32.bf16", "cvt.rn.f16.f32")),
+])
+def test_half_conversion_target_lowering(from_dtype, to_dtype, arch, expected_ptx, forbidden_ptx):
+    def kernel(input, output):
+        output[0] = to_dtype(input[0])
+
+    signature = KernelSignature([
+        make_symbolic_tensor([1], from_dtype), make_symbolic_tensor([1], to_dtype),
+    ])
+    compile_kernel(kernel, signature, arch=f"compute_{arch}", gpu_name=f"sm_{arch}",
+                   assert_in_ptx=expected_ptx, assert_not_in_ptx=forbidden_ptx)
+
+
+def _check_bool_conversion(dtype, values, expected):
+    @cl.kernel
+    def kernel(input, output):
+        i = cl.thread_index(0)
+        result = bool(input[i])
+        cl.static_assert(result.dtype == cl.bool_)
+        output[i] = result
+
+    inputs = torch.tensor(values, dtype=datatype.to_torch_dtype(dtype), device="cuda")
+    output = torch.empty_like(inputs, dtype=torch.bool)
+    cl.launch(torch.cuda.current_stream(), (1,), (inputs.numel(),), kernel, (inputs, output))
+    assert output.cpu().tolist() == expected
+
+
+@pytest.mark.parametrize("dtype", _INTEGER_DTYPES, ids=str)
+def test_bool_from_integer(dtype):
+    _check_bool_conversion(dtype, [0, 2], [False, True])
+
+
+@pytest.mark.parametrize("dtype", datatype.arithmetic_float_dtypes, ids=str)
+def test_bool_from_float(dtype):
+    _check_bool_conversion(dtype, [0.0, -0.0, 0.5, -2.5, float("nan")],
+                           [False, False, True, True, True])

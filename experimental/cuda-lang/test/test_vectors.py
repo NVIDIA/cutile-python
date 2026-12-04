@@ -139,18 +139,31 @@ def test_vector_apis():
     assert out.cpu().tolist() == [1, 1, 1, 4]
 
 
-def test_astype_on_vector():
+@pytest.mark.parametrize("from_dtype,to_dtype,arch,expected_ptx", [
+    (cl.float32, cl.float16, 80, "cvt.rn.f16"),
+    (cl.float16, cl.bfloat16, 90, "cvt.rn.bf16.f16"),
+    (cl.bfloat16, cl.float16, 90, "cvt.rn.f16.bf16"),
+])
+def test_astype_on_vector(from_dtype, to_dtype, arch, expected_ptx):
     @cl.kernel
     def kernel(inp, out):
         vector = inp.pointer().load(count=4, alignment=16)
-        halved = vector.astype(cl.float16)
-        out.pointer().store(halved, alignment=8)
+        result = vector.astype(to_dtype)
+        cl.static_assert(result.dtype == to_dtype)
+        out.pointer().store(result, alignment=8)
 
-    values = [1.0, 2.0, 3.0, 4.0]
-    inp = torch.tensor(values, dtype=torch.float32).cuda(0)
-    out = torch.zeros(4, dtype=torch.float16).cuda(0)
+    # The midpoint rounds up to an even BF16 significand; 2**-20 is an FP16 subnormal.
+    values = [1.0, 1 + 3 * 2**-8, 2**-20, -0.0]
+    inp = torch.tensor(values, dtype=to_torch_dtype(from_dtype), device="cuda")
+    out = torch.empty(4, dtype=to_torch_dtype(to_dtype), device="cuda")
+    expected = inp.cpu().to(out.dtype)
+    signature = KernelSignature.from_kernel_args(kernel, (inp, out))
+    compile_kernel(kernel, signature, arch=f"compute_{arch}", gpu_name=f"sm_{arch}",
+                   assert_in_ptx=expected_ptx)
     cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (inp, out))
-    assert out.cpu().tolist() == values
+    actual = out.cpu()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert torch.equal(torch.signbit(actual), torch.signbit(expected))
 
 
 @pytest.mark.parametrize('length', (2, 4))
@@ -291,18 +304,19 @@ def test_vector_constructor_rejects_widen_dtype():
 
 @pytest.mark.parametrize(
     "lhs_values,rhs_values",
-    [((8, 9, 10, 11), (2, 3, 4, 5))],
+    [((-7, 9, 5, -1), (3, 2, -2, -4))],
 )
 @pytest.mark.parametrize(
     "dtype",
     [cl.int16, cl.int32, cl.int64, cl.float32, cl.float64],
 )
 @pytest.mark.parametrize(
-    "operation",
-    [operator.add, operator.sub, operator.mul, operator.truediv],
+    "operation,python_op",
+    [(cl.add, operator.add), (cl.sub, operator.sub),
+     (cl.mul, operator.mul), (cl.truediv, operator.truediv)],
 )
-def test_pointer_vector_arithmetic(operation, dtype, lhs_values, rhs_values):
-    expected = operation(
+def test_pointer_vector_arithmetic(operation, python_op, dtype, lhs_values, rhs_values):
+    expected = python_op(
         torch.tensor(lhs_values, dtype=to_torch_dtype(dtype)),
         torch.tensor(rhs_values, dtype=to_torch_dtype(dtype)),
     )
@@ -310,7 +324,7 @@ def test_pointer_vector_arithmetic(operation, dtype, lhs_values, rhs_values):
     out_alignment = expected.element_size() * 4
 
     @cl.kernel
-    def kernel(out):
+    def kernel(out, operator_out):
         with (
             cl.local_array(4, dtype, alignment=alignment) as lhs,
             cl.local_array(4, dtype, alignment=alignment) as rhs,
@@ -321,12 +335,33 @@ def test_pointer_vector_arithmetic(operation, dtype, lhs_values, rhs_values):
                 rhs[i] = dtype(value)
             lhs_vec = lhs.pointer().load(count=4, alignment=alignment)
             rhs_vec = rhs.pointer().load(count=4, alignment=alignment)
-            new = operation(lhs_vec, rhs_vec)
-            out.pointer().store(new, alignment=out_alignment)
+            result = operation(lhs_vec, rhs_vec)
+            operator_result = python_op(lhs_vec, rhs_vec)
+            cl.static_assert(result.dtype == out.dtype)
+            cl.static_assert(operator_result.dtype == out.dtype)
+            out.pointer().store(result, alignment=out_alignment)
+            operator_out.pointer().store(operator_result, alignment=out_alignment)
 
     out = torch.zeros(4, dtype=expected.dtype).cuda(0)
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (out,))
+    operator_out = torch.empty_like(out)
+    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (out, operator_out))
     torch.testing.assert_close(out.cpu(), expected)
+    torch.testing.assert_close(operator_out.cpu(), expected)
+
+
+@pytest.mark.parametrize("length", [2, 4, 8])
+@pytest.mark.parametrize("arch,ptx_type", [("100a", "f32x2"), ("90", "f32")])
+def test_add_vector_target_lowering(length, arch, ptx_type):
+    def kernel():
+        values = cl.shared_array(length, cl.float32)
+        x = values.pointer().load(count=length)
+        values.pointer().store(x + x)
+
+    count = length // 2 if ptx_type == "f32x2" else length
+    expected_ptx = f"add.{ptx_type}"
+    compile_kernel(kernel, arch=f"compute_{arch}", gpu_name="sm_100a",
+                   filecheck_ptx=f"CHECK-COUNT-{count}: {expected_ptx}",
+                   assert_not_in_ptx="f32x2" if ptx_type == "f32" else None)
 
 
 @pytest.mark.parametrize("dtype", [cl.float16, cl.bfloat16, cl.float32, cl.float64], ids=str)
