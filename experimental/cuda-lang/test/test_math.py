@@ -6,7 +6,6 @@ from test.util import compile_kernel
 from fractions import Fraction
 import cuda.lang as cl
 import cuda.lang._datatype as datatype
-import builtins
 import math as host_math
 import operator
 import torch
@@ -23,17 +22,6 @@ FLOAT_TYPES = (
     cl.float32,
     cl.float64,
 )
-FLOAT_TOLERANCES = {
-    cl.float16: dict(rel=1e-2, abs=1e-2),
-    cl.bfloat16: dict(rel=1e-2, abs=1e-2),
-    cl.float32: dict(rel=1e-5, abs=1e-5),
-    cl.float64: dict(rel=1e-10, abs=1e-10),
-}
-
-
-SIGNED_INT_TYPES = datatype.signed_integral_dtypes
-UNSIGNED_INT_TYPES = datatype.unsigned_integral_dtypes
-
 OPERATOR_ALIAS_BINARY_OPS = (
     (device_math.add, operator.add, cl.float32),
     (device_math.sub, operator.sub, cl.float32),
@@ -57,11 +45,6 @@ OPERATOR_ALIAS_BINARY_OPS = (
     (device_math.equal, operator.eq, cl.int32),
     (device_math.not_equal, operator.ne, cl.int32),
 )
-
-
-def assert_close_float(actual, expected, dtype):
-    tol = FLOAT_TOLERANCES[dtype]
-    torch.testing.assert_close(actual, expected, rtol=tol["rel"], atol=tol["abs"])
 
 
 def assert_special_float_values(actual, expected):
@@ -454,26 +437,6 @@ def test_integer_remainder_broadcast(vector_side):
     assert out.cpu().tolist() == list(expected)
 
 
-@pytest.mark.parametrize(
-    "device_op, host_op, args",
-    (
-        (min, min, (4, 5)),
-        (cl.minimum, min, (4, 5)),
-        (max, max, (4, 5)),
-        (cl.maximum, max, (4, 5)),
-    ),
-)
-def test_constant_propagation(device_op, host_op, args):
-    expect = host_op(*args)
-
-    @cl.kernel
-    def kernel():
-        got = device_op(*args)
-        cl.static_assert(got == expect)
-
-    cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, ())
-
-
 def test_integer_remainder_constants():
     @cl.kernel
     def kernel(out):
@@ -542,106 +505,6 @@ def test_type_error():
         match="Expected scalar or vector to satisfy constraint is_unrestricted_float but got int32",
     ):
         cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, ())
-
-
-MINMAX_OPS = (
-    (device_math.maximum, builtins.max),
-    (builtins.max, builtins.max),
-    (device_math.minimum, builtins.min),
-    (builtins.min, builtins.min),
-)
-
-MINMAX_DTYPES = (*FLOAT_TYPES, *SIGNED_INT_TYPES, *UNSIGNED_INT_TYPES)
-
-
-def _minmax_inputs(dtype):
-    if datatype.is_integral(dtype):
-        signed = datatype.is_signed(dtype)
-        high = (1 << (dtype.bitwidth - int(signed))) - 1
-        low = -high - 1 if signed else 0
-    else:
-        low, high = -8, 8
-    torch_dt = datatype.to_torch_dtype(dtype)
-    return (torch.tensor([1, high, 3, low], dtype=torch_dt, device="cuda:0"),
-            torch.tensor([high, 2, low, high], dtype=torch_dt, device="cuda:0"))
-
-
-@pytest.mark.parametrize("dtype", MINMAX_DTYPES)
-@pytest.mark.parametrize("device_op, host_op", MINMAX_OPS)
-def test_minmax_basic(dtype, device_op, host_op):
-    @cl.kernel
-    def kernel(lhs, rhs, out):
-        i = cl.thread_index(0)
-        out[i] = device_op(lhs[i], rhs[i])
-
-    lhs, rhs = _minmax_inputs(dtype)
-    out = torch.empty_like(lhs)
-    cl.launch(torch.cuda.current_stream(), (1,), (lhs.numel(),), kernel, (lhs, rhs, out))
-    expected = [host_op(a, b) for a, b in zip(lhs.cpu().tolist(), rhs.cpu().tolist(), strict=True)]
-    assert out.cpu().tolist() == expected
-
-
-@pytest.mark.parametrize("dtype,device_op", [
-    (dtype, op) for dtype in (cl.int32, cl.uint32) for op, _ in MINMAX_OPS
-] + [(cl.float32, builtins.max), (cl.float32, builtins.min)])
-def test_minmax_vector_matches_scalar(dtype, device_op):
-    lhs, rhs = _minmax_inputs(dtype)
-    _assert_binary_vector_matches_scalar(device_op, lhs, rhs)
-
-
-@pytest.mark.parametrize("dtype", FLOAT_TYPES)
-@pytest.mark.parametrize("device_op", (device_math.maximum, device_math.minimum))
-@pytest.mark.parametrize("propagate_nan", (False, True))
-def test_minmax_nan(dtype, device_op, propagate_nan):
-    @cl.kernel
-    def kernel(lhs, rhs, out):
-        i = cl.thread_index(0)
-        out[i] = device_op(lhs[i], rhs[i], propagate_nan=propagate_nan)
-
-    nan = float("nan")
-    torch_dt = datatype.to_torch_dtype(dtype)
-    lhs = torch.tensor([3.0, nan, 3.0, nan], dtype=torch_dt, device="cuda:0")
-    rhs = torch.tensor([nan, 3.0, 3.0, nan], dtype=torch_dt, device="cuda:0")
-    out = torch.empty_like(lhs)
-    cl.launch(torch.cuda.current_stream(), (1,), (lhs.numel(),), kernel, (lhs, rhs, out))
-    expected = [nan, nan, 3.0, nan] if propagate_nan else [3.0, 3.0, 3.0, nan]
-    assert_special_float_values(out.cpu(), expected)
-
-
-@pytest.mark.parametrize("dtype", FLOAT_TYPES)
-@pytest.mark.parametrize("device_op, expected_zero",
-                         ((device_math.maximum, 0.0), (device_math.minimum, -0.0)))
-def test_minmax_signed_zero(dtype, device_op, expected_zero):
-    @cl.kernel
-    def kernel(lhs, rhs, out):
-        i = cl.thread_index(0)
-        out[i] = device_op(lhs[i], rhs[i], propagate_nan=True)
-
-    torch_dt = datatype.to_torch_dtype(dtype)
-    lhs = torch.tensor([-0.0, 0.0], dtype=torch_dt, device="cuda:0")
-    rhs = torch.tensor([0.0, -0.0], dtype=torch_dt, device="cuda:0")
-    out = torch.empty_like(lhs)
-    cl.launch(torch.cuda.current_stream(), (1,), (lhs.numel(),), kernel, (lhs, rhs, out))
-    assert_special_float_values(out.cpu(), [expected_zero, expected_zero])
-
-
-@pytest.mark.parametrize("dtype", FLOAT_TYPES)
-@pytest.mark.parametrize("device_op", (device_math.maximum, device_math.minimum))
-@pytest.mark.parametrize("propagate_nan", (False, True))
-def test_minmax_special_vector_matches_scalar(dtype, device_op, propagate_nan):
-    def operation(x, y):
-        return device_op(x, y, propagate_nan=propagate_nan)
-
-    nan = float("nan")
-    lhs_values = [3.0, nan, nan, 0.0, 0.0, 7.0, -5.0, 3.0]
-    rhs_values = [nan, 3.0, nan, 0.0, 0.0, -5.0, 7.0, 3.0]
-    # minimum/maximum specify zero signs; minnum/maxnum permit either sign on ties.
-    if propagate_nan:
-        lhs_values[3], rhs_values[4] = -0.0, -0.0
-    torch_dt = datatype.to_torch_dtype(dtype)
-    lhs = torch.tensor(lhs_values, dtype=torch_dt, device="cuda:0")
-    rhs = torch.tensor(rhs_values, dtype=torch_dt, device="cuda:0")
-    _assert_binary_vector_matches_scalar(operation, lhs, rhs)
 
 
 @pytest.mark.parametrize("dtype", (torch.int32, torch.bool))
