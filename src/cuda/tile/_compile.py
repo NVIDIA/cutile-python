@@ -832,19 +832,24 @@ def _find_pip_tileiras() -> Optional[str]:
 
     try:
         import nvidia.cu13 as cu13_pkg
-        cu13_root = cu13_pkg.__path__[0]
-    except (ImportError, AttributeError, IndexError):
+        cu13_roots = cu13_pkg.__path__
+    except (ImportError, AttributeError):
         logger.debug("Fail to get nvidia.cu13 package path.", exc_info=True)
-        return None
+        cu13_roots = ()
 
-    pip_bin_dir = os.path.join(cu13_root, "bin")
-    res = shutil.which("tileiras", path=pip_bin_dir)
-    if res is None:
-        logger.debug("Fail to find tileiras under nvidia.cu13 path.")
-        return None
+    binary_name = "tileiras.exe" if is_windows() else "tileiras"
+    res = _find_file(cu13_roots, ["bin"], [binary_name], require_executable=True)
+    if res is not None:
+        tileiras_path, _ = res
+        logger.debug(f"Found tileiras from pip package: {tileiras_path}")
+        return tileiras_path
 
-    logger.debug(f"Found tileiras from pip package: {res}")
-    return res
+    warnings.warn(
+        "The NVIDIA compiler packages are installed, but tileiras was not found in nvidia.cu13. "
+        "Falling back to system tileiras.",
+        stacklevel=3,
+    )
+    return None
 
 
 @cache
