@@ -548,8 +548,7 @@ def enter_context_local_array_impl(manager: Var):
     index_dtype = datatype.int32
     array_type = ArrayTy(
         mgr_ty.dtype,
-        shape=mgr_ty.shape,
-        strides=strides,
+        ndim=len(mgr_ty.shape),
         typing_hooks=manager.ctx.typing_hooks,
         index_dtype=index_dtype,
         memory_space=MemorySpace.GENERIC,
@@ -628,8 +627,6 @@ def shared_array_impl(shape: Var, dtype: Var, dynamic: Var, alignment: Var) -> O
     index_dtype = datatype.int32
     size_ty = ScalarTy(index_dtype)
 
-    ty_strides = []
-    ty_shape = []
     total_size = 1
     total_size_var = strictly_typed_const(total_size, size_ty)
     shape_vars = []
@@ -646,9 +643,7 @@ def shared_array_impl(shape: Var, dtype: Var, dynamic: Var, alignment: Var) -> O
                     f" got {size_var.get_type().dtype}"
                 )
             size = None
-        ty_shape.append(size)
         shape_vars.append(size_var)
-        ty_strides.append(total_size)
         stride_vars.append(total_size_var)
 
         if size is None or total_size is None:
@@ -658,15 +653,12 @@ def shared_array_impl(shape: Var, dtype: Var, dynamic: Var, alignment: Var) -> O
             total_size *= size
             total_size_var = strictly_typed_const(total_size, size_ty)
 
-    ty_shape.reverse()
     shape_vars.reverse()
-    ty_strides.reverse()
     stride_vars.reverse()
 
     array_type = ArrayTy(
         dtype,
-        shape=tuple(ty_shape),
-        strides=tuple(ty_strides),
+        ndim=len(shape_vars),
         typing_hooks=shape.ctx.typing_hooks,
         index_dtype=index_dtype,
         memory_space=MemorySpace.SHARED,

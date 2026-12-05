@@ -537,16 +537,14 @@ class ArrayTy(Type):
     def __init__(self,
                  dtype: "DType",
                  /,
-                 shape: Tuple[Optional[int], ...],
-                 strides: Tuple[Optional[int], ...],
+                 ndim: int,
                  typing_hooks: "TypingHooks",
                  index_dtype=None,
                  memory_space: MemorySpace = MemorySpace.GENERIC):
         from .._datatype import int32, DType
         assert isinstance(dtype, DType)
         self.dtype = dtype
-        self.shape = shape
-        self.strides = strides
+        self.ndim = ndim
         self.index_dtype = int32 if index_dtype is None else index_dtype
         self.memory_space = memory_space
         self.typing_hooks = typing_hooks
@@ -571,31 +569,21 @@ class ArrayTy(Type):
         assert len(items) == 1 + 2 * self.ndim
         return ArrayValue(items[0], items[1:self.ndim + 1], items[self.ndim + 1:])
 
-    @property
-    def ndim(self):
-        return len(self.shape)
-
     def __eq__(self, other: Type):
         return (isinstance(other, ArrayTy)
                 and self.dtype == other.dtype
-                and self.shape == other.shape
-                and self.strides == other.strides
+                and self.ndim == other.ndim
                 and self.index_dtype == other.index_dtype
                 and self.memory_space == other.memory_space)
 
     def __hash__(self):
-        return hash(("ArrayTy", self.dtype, self.shape, self.strides, self.index_dtype,
-                     self.memory_space))
+        return hash(("ArrayTy", self.dtype, self.ndim, self.index_dtype, self.memory_space))
 
     def __str__(self):
         from .._datatype import int32
-        shape_str = ('?' if x is None else str(x) for x in self.shape)
-        shape_str = "(" + ','.join(shape_str) + ")"
-        strides_str = ('?' if x is None else str(x) for x in self.strides)
-        strides_str = "(" + ','.join(strides_str) + ")"
-        indexty_str = "" if self.index_dtype == int32 else f",index_dtype={self.index_dtype}]"
+        indexty_str = "" if self.index_dtype == int32 else f",index_dtype={self.index_dtype}"
         memspc = "" if self.memory_space == MemorySpace.GENERIC else f", {self.memory_space}"
-        return f"Array[{self.dtype},{shape_str}:{strides_str}{indexty_str}{memspc}]"
+        return f"Array[{self.dtype},ndim={self.ndim}{indexty_str}{memspc}]"
 
 
 @dataclass
@@ -639,8 +627,11 @@ class SymbolicArray(Symbol, Array):
     def __repr__(self):
         ty = self._var.get_type()
         assert isinstance(ty, ArrayTy)
+        agg = self._var.get_aggregate()
+        assert isinstance(agg, ArrayValue)
 
-        shape_str = ", ".join("?" if s is None else str(s) for s in ty.shape)
+        shape_str = ", ".join(str(s.get_constant()) if s.is_constant() else "?"
+                              for s in agg.shape)
 
         return f"<array[{ty.dtype}, ({shape_str})]>"
 
@@ -814,6 +805,9 @@ class RawArrayMemoryValue(AggregateValue):
 @dataclass(frozen=True)
 class ListTy(Type):
     item_type: Type
+    # Static dims and strides shared by all items, or None for the dynamic ones
+    item_static_shape: tuple[int | None, ...]
+    item_static_strides: tuple[int | None, ...]
 
     def is_aggregate(self) -> bool:
         return True

@@ -1493,19 +1493,23 @@ def make_array_value(ty: ArrayTy,
     return ret
 
 
+# Static dims and strides of an array are represented by constant shape and stride items
 def set_array_value(var: Var[ArrayTy],
                     base_ptr: Var,
                     shape: tuple[Var, ...],
                     strides: tuple[Var, ...]):
-    def get_array_shape_or_stride(x, s):
-        if s is None:
-            return assume_bounded(x, 0, None)
-        else:
-            return strictly_typed_const(s, x.get_type())
+    def get_array_shape_or_stride(x):
+        if x.is_constant():
+            return strictly_typed_const(x.get_constant(), x.get_type())
+        return assume_bounded(x, 0, None)
 
-    ty = var.get_type()
-    array_shape = tuple(get_array_shape_or_stride(x, s)
-                        for x, s in zip(shape, ty.shape, strict=True))
-    array_strides = tuple(get_array_shape_or_stride(x, s)
-                          for x, s in zip(strides, ty.strides, strict=True))
+    array_shape = tuple(get_array_shape_or_stride(x) for x in shape)
+    array_strides = tuple(get_array_shape_or_stride(x) for x in strides)
     var.set_aggregate(ArrayValue(base_ptr, array_shape, array_strides))
+
+
+# Replaces the items whose static value is known with constants
+def replace_with_static_values(items: tuple[Var, ...],
+                               static_values: tuple[int | None, ...]) -> tuple[Var, ...]:
+    return tuple(x if s is None else strictly_typed_const(s, x.get_type())
+                 for x, s in zip(items, static_values, strict=True))

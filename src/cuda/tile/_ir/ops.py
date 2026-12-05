@@ -34,7 +34,7 @@ from .cast_ops import implicit_cast
 from .control_flow_ops import Loop, IfElse, control_flow_impl_registry, EndBranch
 from .core_ops import loosely_typed_const, strictly_typed_const, build_tuple, bind_method, \
     sym2var, core_impl_registry, print_impl, TilePrintf, tuple_item, comparison_operator_impl, \
-    build_slice, make_array_value
+    build_slice, make_array_value, replace_with_static_values
 from .static_eval_ops import static_eval_impl_registry
 from .type import (
     TupleValue, ArrayValue, ListValue, TiledViewValue, RawArrayMemoryValue,
@@ -358,7 +358,11 @@ def getitem_list_impl(object: Var, key: Var) -> Var:
     loaded_arr = item_ty.make_aggregate_value(flat_results)
     assert isinstance(loaded_arr, ArrayValue)
 
-    return make_array_value(item_ty, loaded_arr.base_ptr, loaded_arr.shape, loaded_arr.strides)
+    return make_array_value(item_ty, loaded_arr.base_ptr,
+                            replace_with_static_values(loaded_arr.shape,
+                                                       list_ty.item_static_shape),
+                            replace_with_static_values(loaded_arr.strides,
+                                                       list_ty.item_static_strides))
 
 
 # ===========================================================================================
@@ -506,7 +510,6 @@ def getattr_array_foreign_pointer_impl(object: Var, name: Var) -> Var:
 def _parse_array_shape_or_strides(values: Var, name: str):
     ty = require_tuple_type(values)
     items = values.get_aggregate().items
-    static_values = []
     max_bitwidth = 32
     for i, (item, item_ty) in enumerate(zip(items, ty.value_types, strict=True)):
         if not isinstance(item_ty, TileTy) or item_ty.shape != ():
@@ -520,10 +523,7 @@ def _parse_array_shape_or_strides(values: Var, name: str):
                 raise TileTypeError(f"{name}[{i}] must be an integer")
             if value < 0:
                 raise TileTypeError(f"{name}[{i}] must be non-negative")
-            static_values.append(value)
-        else:
-            static_values.append(None)
-    return items, tuple(static_values), max_bitwidth
+    return items, max_bitwidth
 
 
 @impl(ct.Array.from_foreign)
@@ -538,10 +538,8 @@ def array_from_foreign_impl(pointer: Var, shape: Var, strides: Var) -> Var:
     )
 
     # process shape and strides
-    shape_vars, static_shape, shape_bitwidth = _parse_array_shape_or_strides(shape, "shape")
-    stride_vars, static_strides, stride_bitwidth = _parse_array_shape_or_strides(
-        strides, "strides"
-    )
+    shape_vars, shape_bitwidth = _parse_array_shape_or_strides(shape, "shape")
+    stride_vars, stride_bitwidth = _parse_array_shape_or_strides(strides, "strides")
     if len(shape_vars) != len(stride_vars):
         raise TileTypeError("shape and strides must have the same rank")
 
@@ -553,8 +551,7 @@ def array_from_foreign_impl(pointer: Var, shape: Var, strides: Var) -> Var:
     # construct array type
     array_ty = ArrayTy(
         pointee_dtype,
-        shape=static_shape,
-        strides=static_strides,
+        ndim=len(shape_vars),
         typing_hooks=pointer.ctx.typing_hooks,
         index_dtype=index_dtype,
     )
@@ -839,19 +836,6 @@ def array_slice_impl(self: Var, axis: Var, start: Var, stop: Var) -> Var:
     if const_start is not None and const_stop is not None and const_stop < const_start:
         raise TileTypeError("Slice stop must be greater than or equal to start")
 
-    const_axis_size = (const_stop - const_start
-                       if const_start is not None and const_stop is not None else None)
-    new_shape_ty = tuple(const_axis_size if i == const_axis else dim
-                         for i, dim in enumerate(array_ty.shape))
-    new_array_ty = ArrayTy(
-        array_ty.dtype,
-        shape=new_shape_ty,
-        strides=array_ty.strides,
-        typing_hooks=array_ty.typing_hooks,
-        index_dtype=array_ty.index_dtype,
-        memory_space=array_ty.memory_space,
-    )
-
     array_val = self.get_aggregate()
     assert isinstance(array_val, ArrayValue)
     offset = binary_arithmetic_tensorlike(
@@ -864,7 +848,7 @@ def array_slice_impl(self: Var, axis: Var, start: Var, stop: Var) -> Var:
         axis_new_shape if i == const_axis else s for i, s in enumerate(array_val.shape)
     )
 
-    return make_array_value(new_array_ty, new_base_ptr, new_shape, array_val.strides)
+    return make_array_value(array_ty, new_base_ptr, new_shape, array_val.strides)
 
 
 def _check_load_store_hints(latency_value: int | None, allow_tma_value: bool | None = None) -> None:

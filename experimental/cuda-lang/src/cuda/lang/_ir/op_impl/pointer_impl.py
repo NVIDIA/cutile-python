@@ -766,14 +766,9 @@ def array_from_parts_impl(pointer: Var, shape: Var, strides: Var) -> Var:
             for var in stride_vars
         )
 
-    shape_values = tuple(var.get_constant() if var.is_constant() else None for var in shape_vars)
-    stride_values = tuple(
-        var.get_constant() if var.is_constant() else None for var in stride_vars
-    )
     array_ty = ArrayTy(
         pointer_ty.pointee_dtype,
-        shape=shape_values,
-        strides=stride_values,
+        ndim=len(shape_vars),
         typing_hooks=pointer.ctx.typing_hooks,
         index_dtype=index_dtype,
         memory_space=pointer_ty.memory_space,

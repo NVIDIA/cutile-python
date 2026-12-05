@@ -38,7 +38,8 @@ from cuda.tile._exception import (
     TileCompilerTimeoutError, FunctionDesc, Loc
 )
 from cuda.tile._ir import ir, hir
-from cuda.tile._ir.core_ops import build_dataclass_instance, set_array_value
+from cuda.tile._ir.core_ops import build_dataclass_instance, set_array_value, \
+    replace_with_static_values
 from cuda.tile._ir.ir import TypingHooks
 from cuda.tile._ir.aggregate_support import flatten_block_parameters
 from cuda.tile._ir.ops import loosely_typed_const, tile_impl_registry, build_tuple
@@ -262,7 +263,9 @@ def _create_parameter(
                 "StreamConstraint is only supported for host functions.", path)
         ty = var.ctx.typing_hooks.get_stream_type()
     elif isinstance(constraint, ArrayConstraint):
-        ty = _get_array_ty(constraint, annotation.array, path, var.ctx.typing_hooks)
+        static_shape, static_strides = _get_static_shape_and_strides(
+                constraint, annotation.array, path)
+        ty = _get_array_ty(constraint, var.ctx.typing_hooks)
         var.set_type(ty)
         index_ty = ty.typing_hooks.get_tensor_like_type(ty.index_dtype, ())
 
@@ -279,14 +282,18 @@ def _create_parameter(
         stride_params = tuple(
             make_shape_or_stride_param(var.name, i, "stride") for i in range(ty.ndim))
 
-        set_array_value(var, base_ptr, shape_params, stride_params)
+        set_array_value(var, base_ptr,
+                        replace_with_static_values(shape_params, static_shape),
+                        replace_with_static_values(stride_params, static_strides))
         nonconstant_flat_vars.append(((base_ptr, *shape_params, *stride_params), constraint))
         return
     elif isinstance(constraint, ListConstraint):
         assert isinstance(constraint.element, ArrayConstraint)
         array_ann = None if annotation.list is None else annotation.list.element
-        array_ty = _get_array_ty(constraint.element, array_ann, path, var.ctx.typing_hooks)
-        ty = ListTy(array_ty)
+        static_shape, static_strides = _get_static_shape_and_strides(
+                constraint.element, array_ann, path)
+        array_ty = _get_array_ty(constraint.element, var.ctx.typing_hooks)
+        ty = ListTy(array_ty, static_shape, static_strides)
         var.set_type(ty)
         [flat_vars] = flatten_block_parameters([var])
         nonconstant_flat_vars.append((flat_vars, constraint))
@@ -344,10 +351,10 @@ def _select_annotated(mask: list[bool],
     return tuple(result)
 
 
-def _get_array_ty(param: ArrayConstraint,
-                  array_ann: ArrayAnnotation | None,
-                  path: ParameterPath,
-                  typing_hooks: TypingHooks):
+def _get_static_shape_and_strides(param: ArrayConstraint,
+                                  array_ann: ArrayAnnotation | None,
+                                  path: ParameterPath
+                                  ) -> tuple[tuple[int | None, ...], tuple[int | None, ...]]:
     if array_ann is None:
         array_ann = ArrayAnnotation()
 
@@ -361,17 +368,19 @@ def _get_array_ty(param: ArrayConstraint,
 
     static_shape_mask = _resolve_static_axes(
             array_ann.static_shape_dims, param.ndim, "static_shape_dims", path)
-    array_ty_shape = _select_annotated(static_shape_mask, param.shape_constant,
-                                       "static_shape_dims", "shape", path)
+    static_shape = _select_annotated(static_shape_mask, param.shape_constant,
+                                     "static_shape_dims", "shape", path)
 
     static_stride_mask = _resolve_static_axes(
             array_ann.static_stride_dims, param.ndim, "static_stride_dims", path)
-    array_ty_strides = _select_annotated(static_stride_mask, param.stride_constant,
-                                         "static_stride_dims", "stride", path)
+    static_strides = _select_annotated(static_stride_mask, param.stride_constant,
+                                       "static_stride_dims", "stride", path)
+    return static_shape, static_strides
 
+
+def _get_array_ty(param: ArrayConstraint, typing_hooks: TypingHooks):
     return ArrayTy(param.dtype,
-                   shape=array_ty_shape,
-                   strides=array_ty_strides,
+                   ndim=param.ndim,
                    index_dtype=param.index_dtype,
                    typing_hooks=typing_hooks)
 

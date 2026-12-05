@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 from io import BytesIO
+from typing import Annotated
 
 from cuda.tile._bytecode.version import BytecodeVersion
 import pytest
@@ -165,7 +166,7 @@ def test_invalid_tile_arg():
         ct.permute(x, (1, 0))
 
     msg = re.escape('Invalid argument #1 of permute(): '
-                    'Expected a tile, but given value has type Array[float32,(?,?):(?,?)]')
+                    'Expected a tile, but given value has type Array[float32,ndim=2]')
     with pytest.raises(TileTypeError, match=msg):
         compile(kernel, (nd_tensor(2),))
 
@@ -395,6 +396,46 @@ def test_array_inferred_strides_unify_in_control_flow():
     # Inferred unit strides are lowering facts, not part of ArrayTy, so the two arrays have the
     # same user-visible type and can meet at a control-flow join.
     compile(kernel, (x, y, out))
+
+
+StaticShapeArray = Annotated[ct.Array, ct.ArrayAnnotation(static_shape_dims=(0,))]
+
+
+@ct.kernel
+def unify_static_shape_kernel(x: StaticShapeArray, y: StaticShapeArray, out):
+    bid = ct.bid(0)
+    if bid == 0:
+        a = x
+    else:
+        a = y
+    ct.store(out, (bid,), ct.load(a, (bid,), shape=(4,)))
+
+
+def test_array_different_static_shapes_unify_in_if_else():
+    x = torch.arange(8, dtype=torch.float32, device="cuda:0")
+    y = torch.arange(16, dtype=torch.float32, device="cuda:0") + 100
+    out = torch.zeros(8, dtype=torch.float32, device="cuda:0")
+    ct.launch(torch.cuda.current_stream(), (2,), unify_static_shape_kernel, (x, y, out))
+    assert out.tolist() == [0, 1, 2, 3, 104, 105, 106, 107]
+
+
+@ct.kernel
+def unify_same_static_shape_kernel(x: StaticShapeArray, y: StaticShapeArray, out):
+    bid = ct.bid(0)
+    if bid == 0:
+        a = x
+    else:
+        a = y
+    ct.static_assert(a.shape[0] == 8)
+    ct.store(out, (bid,), ct.load(a, (bid,), shape=(4,)))
+
+
+def test_array_same_static_shape_stays_static_after_if_else():
+    x = torch.arange(8, dtype=torch.float32, device="cuda:0")
+    y = torch.arange(8, dtype=torch.float32, device="cuda:0") + 100
+    out = torch.zeros(8, dtype=torch.float32, device="cuda:0")
+    ct.launch(torch.cuda.current_stream(), (2,), unify_same_static_shape_kernel, (x, y, out))
+    assert out.tolist() == [0, 1, 2, 3, 104, 105, 106, 107]
 
 
 def test_unused_type_mismatch_inside_loop():

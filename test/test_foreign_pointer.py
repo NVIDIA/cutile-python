@@ -46,6 +46,21 @@ def test_foreign_pointer_array_round_trip_static():
     assert_equal(y, x)
 
 
+def test_foreign_pointer_array_literal_shape_is_strictly_typed():
+    @ct.kernel
+    def kernel(x, y):
+        view = ct.Array.from_foreign(x.foreign_pointer, (16,), (1,))
+        ct.static_assert(view.shape[0].dtype == ct.int32)
+        ct.static_assert(view.strides[0].dtype == ct.int32)
+        ct.static_assert(view.shape[0] == 16)
+        ct.store(y, (0,), ct.load(view, (0,), shape=(16,)))
+
+    x = torch.arange(16, dtype=torch.float32, device="cuda:0")
+    y = torch.zeros_like(x)
+    ct.launch(torch.cuda.current_stream(), (1,), kernel, (x, y))
+    assert_equal(y, x)
+
+
 def test_foreign_pointer_array_round_trip_dynamic():
     @ct.kernel
     def kernel(x, y):
