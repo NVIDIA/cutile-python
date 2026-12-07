@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 import pytest
+import re
 from typing import Annotated
 from unittest.mock import patch
 
@@ -11,7 +12,8 @@ import torch
 import math
 from cuda.tile import TileTypeError
 from cuda.tile._bytecode import BytecodeVersion
-from util import assert_equal
+from util import assert_equal, get_bytecode
+from cuda.tile._compile import _bytecode_to_mlir_text
 from conftest import requires_tileiras
 
 
@@ -360,6 +362,31 @@ def test_static_stride_singleton_axis():
     assert x.shape == (8, 1) and x.stride() == (1, 1)
     out = torch.zeros((8, 1), dtype=torch.float32, device='cuda:0')
     ct.launch(torch.cuda.current_stream(), (1,), copy_singleton_axis, (x, out))
+    assert_equal(out, x)
+
+
+@ct.kernel
+def copy_one_element(x, out):
+    t = ct.load(x, (0,), (1,))
+    ct.store(out, (0,), t)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.float64])
+def test_unit_stride_singleton_axis_assumption_holds(dtype):
+    # A singleton axis with stride 1 keeps a dynamic stride in the tensor view, together with a
+    # div_by assumption. That assumption must hold for the value passed, so the constant 1
+    # must not be what it is attached to.
+    x = torch.full((1,), 3, dtype=dtype, device='cuda:0')
+    out = torch.zeros((1,), dtype=dtype, device='cuda:0')
+    # Size-1 shapes are compile-time constants under the v2 calling convention, which
+    # ct.launch uses.
+    cconv = ct.compilation.CallingConvention.cutile_python_v2()
+    text = _bytecode_to_mlir_text(get_bytecode(copy_one_element, (x, out), cconv=cconv))
+    ones = set(re.findall(r"(%[\w.]+) = (?:cuda_tile\.)?constant <i\d+: 1> : ", text))
+    assumed = re.findall(r"assume (?:#cuda_tile\.)?div_by<\d+>, (%[\w.]+)", text)
+    assert assumed, text
+    assert not ones.intersection(assumed), text
+    ct.launch(torch.cuda.current_stream(), (1,), copy_one_element, (x, out))
     assert_equal(out, x)
 
 

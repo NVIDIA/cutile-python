@@ -695,13 +695,20 @@ def _lower_tensor_view_extents(
         # and inhibit optimization. The stride is irrelevant to addressing on that dimension,
         # so keep it dynamic in the tensor-view type and preserve the 16-byte alignment.
         is_singleton = shape_value == 1
-        if is_singleton and stride_value == 1:
+        unit_singleton = is_singleton and stride_value == 1
+        if unit_singleton:
             stride_value = None
         static_strides.append(stride_value)
         if stride_value is None:
             dynamic_stride = ctx.get_value(stride_var)
             if (is_singleton and singleton_stride_divisor > 1
                     and not CUDA_TILE_TESTING_DISABLE_DIV):
+                if unit_singleton:
+                    # The stride is the constant 1, which is not divisible by the divisor, and
+                    # a false assumption is undefined behavior. Only index 0 is in bounds on a
+                    # singleton dimension, so the stride never reaches an address and any value
+                    # works. Use the divisor itself so that the assumption below holds.
+                    dynamic_stride = ctx.constant(singleton_stride_divisor, ctx.typeof(stride_var))
                 dynamic_stride = bc.encode_AssumeOp(
                     ctx.builder, ctx.typeid_of(stride_var), dynamic_stride,
                     bc.DivBy(singleton_stride_divisor))
