@@ -17,7 +17,8 @@ import cuda.tile._bytecode as bc
 from cuda.tile import TileTypeError, ensure_constant
 import cuda.tile._datatype as datatype
 from cuda.tile._cext import (foreign_dtype_object_to_native, encode_float, decode_float,
-                             Tile, Scalar, Vector, Pointer, OpaqueValue, _tensor_to_ir_var)
+                             Tile, Scalar, Vector, Pointer, OpaqueValue, _tensor_to_ir_var,
+                             _TileArray, _LangArray, _array_to_ir_var)
 from cuda.tile._datatype import DType, numeric_dtype_category, is_integral
 from cuda.tile._exception import Loc, TileValueError, TypeCheckingError
 from cuda.tile._execution import is_static_def
@@ -930,6 +931,17 @@ def _try_unbind_builtin_method(x) -> MethodDescriptorType | None:
     return descr
 
 
+def build_array(base_ptr: Var, shape: tuple[Var, ...], strides: tuple[Var, ...],
+                index_dtype: DType) -> Var:
+    pointer_info = datatype.PointerInfo(base_ptr.get_type().tensor_dtype())
+    ty = ArrayTy(pointer_info.pointee_dtype,
+                 ndim=len(shape),
+                 typing_hooks=Builder.get_current().ir_ctx.typing_hooks,
+                 index_dtype=index_dtype,
+                 memory_space=pointer_info.memory_space)
+    return make_aggregate(ArrayValue(base_ptr, shape, strides), ty)
+
+
 def sym2var(x: Any, constant_only: bool = False) -> Var:
     # TODO: verify we don't have a stale closure
 
@@ -943,6 +955,11 @@ def sym2var(x: Any, constant_only: bool = False) -> Var:
         if constant_only and not var.is_constant():
             raise TileTypeError("Cannot create a constant from a symbolic value")
         return var
+
+    if isinstance(x, _TileArray | _LangArray):
+        if constant_only:
+            raise TileTypeError("Cannot create a constant from a symbolic value")
+        return _array_to_ir_var(x)
 
     if isinstance(x, tuple):
         return build_tuple(tuple(sym2var(item, constant_only=constant_only) for item in x))

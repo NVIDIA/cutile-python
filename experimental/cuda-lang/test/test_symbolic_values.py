@@ -35,7 +35,7 @@ def test_symbolic_array():
         assert sym.ndim == 1
         assert sym.shape == (4,)
         assert sym.strides == (1,)
-        assert str(sym) == "<array[int32, (4)]>"
+        assert str(sym) == "<array[int32, (4,)]>"
 
     def k():
         with cl.local_array(4, cl.int32) as arr:

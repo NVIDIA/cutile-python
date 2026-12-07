@@ -133,6 +133,7 @@ from ._stub.store_async import (
     store_async_cluster,
     store_async_global,
 )
+from cuda.tile._cext import _LangArray as Array
 from ._stub.core_api import (
     environment_register,
     _driver_grid_workspace,
@@ -159,7 +160,6 @@ from ._stub.core_api import (
     vote_any_sync,
     vote_uniform_sync,
     vote_ballot_sync,
-    Array,
     shared_array,
     local_array,
     address_space_cast,

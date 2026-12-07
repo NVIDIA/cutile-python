@@ -72,9 +72,9 @@ from cuda.tile._ir.op_impl import (
     require_constant_int,
     require_constant_int_tuple,
 )
-from cuda.tile._ir.ops import PointerOffset
+from cuda.tile._ir.ops import PointerOffset, array_slice_impl
 from ..._stub import core_api
-from ..._stub.core_api import Array
+from cuda.tile._cext import _LangArray as Array
 from ..._stub.types import Pointer
 from ..._stub import pointer as pointer_api
 
@@ -216,10 +216,14 @@ def _array_element_pointer(array: Var, indices: tuple[Var, ...]) -> Var:
 
 @impl(getattr, overload=(ArrayTy, "pointer"))
 @impl(getattr, overload=(ArrayTy, "permute"))
+@impl(getattr, overload=(ArrayTy, "slice"))
 def getattr_array_method(object: Var, name: Var):
     name = require_constant_str(name)
     unbound_func = getattr(Array, name)
     return bind_method(object, unbound_func)
+
+
+impl(Array.slice)(array_slice_impl)
 
 
 @impl(Array.pointer)

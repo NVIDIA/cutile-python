@@ -19,7 +19,7 @@ from .type import DataclassInfo, PointerInfoTy, NotImplementedTy
 from .type import Type, DTypeConstructor, DTypeSpec, NONE, StringTy, \
     ELLIPSIS, SLICE, ModuleTy, FunctionTy, EnumTy, TypeTy, LooselyTypedScalar
 from .._cext import classify_constant, ConstantKind, foreign_dtype_object_to_native
-from .._cext import Tile, Scalar, Vector, Pointer, OpaqueValue
+from .._cext import Tile, Scalar, Vector, Pointer, OpaqueValue, _TileArray, _LangArray
 from .._execution import is_function_wrapper
 
 
@@ -103,7 +103,7 @@ BUILTIN_FUNC_SIGNATURES = {
 # the signatures: either as a text signature (__text_signature__), or, when a default can't be
 # written as a literal (e.g. an enum member), as the first line of __doc__.
 # inspect.signature() only supports the former, and only with literal defaults.
-_CEXT_CLASSES = (Tile, Scalar, Vector, Pointer, OpaqueValue)
+_CEXT_CLASSES = (Tile, Scalar, Vector, Pointer, OpaqueValue, _TileArray, _LangArray)
 
 
 # Parses parameters like "self, /, shape, *, alignment=None". Default values are evaluated
@@ -245,7 +245,7 @@ def type_of_constant_python_value(val, typing_hooks: TypingHooks) -> Type:
         return SLICE
     if isinstance(val, ModuleType):
         return ModuleTy(val)
-    if isinstance(val, FunctionType | BuiltinFunctionType):
+    if isinstance(val, FunctionType | BuiltinFunctionType | MethodDescriptorType):
         return FunctionTy(val)
     if isinstance(val, datatype.PointerInfo):
         return PointerInfoTy(val)

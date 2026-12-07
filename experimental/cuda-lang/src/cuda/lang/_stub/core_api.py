@@ -2,14 +2,13 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-from typing import TypeVar, Generic, Optional
+from typing import TypeVar
 from dataclasses import dataclass
 
 import cuda.lang as cl
 from cuda.lang._execution import simt_stub, function
 from cuda.lang._exception import TypeCheckingError
 from cuda.tile._stub import (
-    Array as TileArray,
     cdiv as tile_cdiv,
     static_assert,
     static_eval,
@@ -19,141 +18,17 @@ from cuda.tile._memory_model import MemoryScope, MemorySpace
 from cuda.lang._datatype import DType, bool_, uint32, uint64
 from .types import OpaqueValue, Pointer, Scalar, Vector
 from cuda.tile._cext import _tensor_to_ir_var
+from cuda.tile._cext import _LangArray as Array
 
 T = TypeVar("T")
 
 
-class LocalArrayContextManager(Generic[T]):
+class LocalArrayContextManager:
     @simt_stub
-    def __enter__(self) -> "Array[T]": ...
+    def __enter__(self) -> "Array": ...
 
     @simt_stub
     def __exit__(self, exc_type, exc_val, exc_tb): ...
-
-
-class Array(TileArray, Generic[T]):
-    """
-    N-dimensional array type.
-
-    Indexing every dimension with an integer accesses one element.
-    Partial indexing or slices return an ``Array`` view.
-
-    Examples:
-
-    .. testcode::
-        :template: kernel_wrapper.py
-
-        array = cl.shared_array(4, cl.int32)
-
-        # Integer indexing.
-        array[1] = 7
-        print(array[1])
-
-        # Slice indexing returns a view.
-        array_view = array[1:3]
-        array_view[0] = 9
-        print(array[1])
-
-    .. testoutput::
-
-        7
-        9
-    """
-
-    @staticmethod
-    @simt_stub(compiled_host=True)
-    def from_parts(
-        pointer: Pointer,
-        shape: int | tuple[int, ...],
-        strides: int | tuple[int, ...] | None = None,
-    ) -> "Array[T]":
-        """Create an array from a pointer, shape, and optional strides.
-
-        The pointer sets the array data type, so the pointer must be typed.
-        If ``strides`` is ``None``, the array uses contiguous row-major strides.
-
-        Args:
-            pointer: Typed pointer to the first array element.
-            shape: Number of elements in each array dimension.
-            strides: Step in elements for each dimension.
-
-        Returns:
-            Array that refers to the memory at ``pointer``.
-
-        Examples:
-
-        .. testcode::
-            :template: kernel_wrapper.py
-
-            smem_array = cl.shared_array(1, cl.int32)
-            smem_array[0] = 5
-
-            smem_ptr = smem_array.pointer()
-            smem_array_2 = cl.Array.from_parts(smem_ptr, 1)
-
-            # Assignment through the new array changes memory referenced by the
-            # original array.
-            smem_array_2[0] = 7
-            print(smem_array[0])
-
-        .. testoutput::
-
-            7
-        """
-
-    @property
-    @simt_stub(compiled_host=True)
-    def dtype(self): ...
-
-    @property
-    @simt_stub(compiled_host=True)
-    def ndim(self): ...
-
-    @property
-    @simt_stub(compiled_host=True)
-    def shape(self): ...
-
-    @property
-    @simt_stub(compiled_host=True)
-    def strides(self): ...
-
-    @simt_stub(compiled_host=True)
-    def pointer(
-        self, index_or_indices: int | tuple[int, ...] | None = None
-    ) -> "Pointer":
-        """Return a pointer to an array element.
-
-        With no index, return a pointer to the first element. With a scalar
-        index or tuple of scalar indices, return a pointer to the specified
-        element. This is equivalent to ``&array[index]`` in CUDA C++.
-        """
-        ...
-
-    @simt_stub(compiled_host=True)
-    def permute(self, dims: Optional[tuple[int, ...]] = None) -> "Array[T]":
-        """Return an array view with its dimensions reordered.
-
-        Args:
-            dims: Compile time constant tuple specifying the input axis for
-                  each output axis. If ``None``, reverse the order of all axes.
-        """
-        ...
-
-    @simt_stub
-    def __setitem__(self, indices: int | tuple[int, ...], value: T):
-        """Assign ``value`` to index given by ``indices``.
-        Equivalent to ``self.pointer(indices).store(value)``.
-        """
-        ...
-
-    @simt_stub
-    def __getitem__(self, indices: int | slice | tuple[int | slice, ...]) -> T | "Array[T]":
-        """Retrieve value or view given by ``indices``.
-        When every dimension is indexed by an integer, this is equivalent to
-        ``self.pointer(indices).load()``.
-        Partial indexing or slices return an ``Array`` view.
-        """
-        ...
 
 
 @simt_stub(host=True, compiled_host=True)
@@ -346,7 +221,7 @@ def shared_array(
     dtype: DType,
     dynamic: bool = False,
     alignment: int | None = None,
-) -> Array[T]:
+) -> Array:
     """Create an on-device array in shared memory.
 
     Args:

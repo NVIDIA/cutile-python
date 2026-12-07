@@ -12,11 +12,20 @@ import ast
 import inspect
 import sys
 
-CLASSES = ("Tile", "Scalar", "Vector", "Pointer", "OpaqueValue")
+# (class name in _cext.pyi, prefix of the C++ constants)
+CLASSES = (
+    ("Tile", "Tile"),
+    ("Scalar", "Scalar"),
+    ("Vector", "Vector"),
+    ("Pointer", "Pointer"),
+    ("OpaqueValue", "OpaqueValue"),
+    ("_TileArray", "TileArray"),
+    ("_LangArray", "LangArray"),
+)
 
 
-def is_property(func: ast.FunctionDef) -> bool:
-    return any(isinstance(d, ast.Name) and d.id == "property" for d in func.decorator_list)
+def has_decorator(func: ast.FunctionDef, name: str) -> bool:
+    return any(isinstance(d, ast.Name) and d.id == name for d in func.decorator_list)
 
 
 def format_params(args: ast.arguments, is_method: bool,
@@ -118,7 +127,7 @@ def generate(pyi_source: str) -> str:
         out.append(f"inline constexpr const char* {name} =\n        {value};")
         out.append("")
 
-    for class_name in CLASSES:
+    for class_name, prefix in CLASSES:
         cls = classes[class_name]
         methods = [m for m in cls.body if isinstance(m, ast.FunctionDef)]
 
@@ -126,18 +135,22 @@ def generate(pyi_source: str) -> str:
         class_signature = None
         if init is not None:
             class_signature = signature(class_name, init.args, is_method=True, bind_self=False)
-        emit(f"kDoc_{class_name}", make_doc(class_signature, ast.get_docstring(cls, clean=False)))
+        emit(f"kDoc_{prefix}", make_doc(class_signature, ast.get_docstring(cls, clean=False)))
 
         for method in methods:
             if method.name.startswith("__"):
                 continue
             docstring = ast.get_docstring(method, clean=False)
-            if is_property(method):
-                emit(f"kDoc_{class_name}_{method.name}", make_doc(None, docstring))
+            if has_decorator(method, "property"):
+                emit(f"kDoc_{prefix}_{method.name}", make_doc(None, docstring))
+            elif has_decorator(method, "staticmethod"):
+                method_signature = signature(method.name, method.args, is_method=False,
+                                             bind_self=False)
+                emit(f"kDoc_{prefix}_{method.name}", make_doc(method_signature, docstring))
             else:
                 method_signature = signature(method.name, method.args, is_method=True,
                                              bind_self=True)
-                emit(f"kDoc_{class_name}_{method.name}", make_doc(method_signature, docstring))
+                emit(f"kDoc_{prefix}_{method.name}", make_doc(method_signature, docstring))
 
     return "\n".join(out)
 

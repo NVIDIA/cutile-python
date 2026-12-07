@@ -1126,6 +1126,15 @@ static Result<Value> value_from_ir_var(PyPtr&& var) {
         return BorrowedValue::from_tensor(reinterpret_cast<TensorBase*>(sym.release())).steal();
     }
 
+    static LazyImporter array_ty_importer;
+    Result<bool> is_array = is_ir_type(ir_ty.get(), &array_ty_importer, "ArrayTy");
+    if (!is_array.is_ok()) return ErrorRaised;
+    if (*is_array) {
+        RefPtr<ArrayBase> array = symbolic_array_from_ir_var(var.get());
+        if (!array) return ErrorRaised;
+        return Value::from_array(std::move(array));
+    }
+
     static LazyImporter none_type_importer;
     Result<bool> is_none = is_ir_type(ir_ty.get(), &none_type_importer, "NoneType");
     if (!is_none.is_ok()) return ErrorRaised;
@@ -1222,6 +1231,8 @@ static PyPtr call_with_ir_var_tuple(LazyImporter* importer, const char* func_nam
 static PyPtr value_to_ir_var(BorrowedValue value) {
     if (value.is_tensor())
         return tensor_to_ir_var(value.as_tensor());
+    if (value.is_array())
+        return array_to_ir_var(value.as_array());
     if (value.is_misc_ir_var())
         return newref(value.as_misc_ir_var());
 

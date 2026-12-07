@@ -67,7 +67,7 @@ def test_block_mutex_example():
             )
 
     @cl.kernel
-    def kernel(out: cl.Array[int]):
+    def kernel(out: cl.Array):
         thread = cl.thread_index(0)
         mutex_storage = cl.shared_array(1, cl.int32)
         counter = cl.shared_array(1, cl.int32)

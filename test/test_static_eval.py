@@ -323,7 +323,7 @@ def test_static_eval_error_when_calling_bound_method():
 
     x = torch.zeros((3,), dtype=torch.int32, device="cuda:0")
     with pytest.raises(ct.TileStaticEvalError,
-                       match=re.escape("slice() cannot be called inside static_eval()")):
+                       match=re.escape("Array.slice() cannot be used inside static_eval()")):
         ct.launch(torch.cuda.current_stream(), (1,), kernel, (x,))
 
 

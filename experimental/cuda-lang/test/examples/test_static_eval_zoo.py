@@ -10,7 +10,6 @@ from test.util import compile_kernel
 import cuda.lang as cl
 from cuda.lang._stub.foreign_function import _call_foreign_function as ffi
 from cuda.lang import Vector, Scalar
-from cuda.lang._ir.type import SymbolicArray
 
 from dataclasses import dataclass, replace
 import functools
@@ -202,7 +201,7 @@ def test_static_overload_selection():
                 def vred(x):
                     return x.reduce(cl.VectorReduction.min)
                 return vred
-            case SymbolicArray():
+            case cl.Array():
                 return scalarize_array
             case _:
                 raise NotImplementedError(f"{x}")

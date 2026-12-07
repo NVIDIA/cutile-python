@@ -9,6 +9,7 @@
 #include "error.h"
 
 #include <array>
+#include <memory>
 #include <utility>
 
 
@@ -359,6 +360,7 @@ int64_t TensorBase::numel() const {
 class Value;
 struct SliceValue;
 struct TupleValue;
+struct ArrayBase;
 struct DictValue;
 class DeletionQueue;
 
@@ -380,6 +382,7 @@ struct HeapValue {
     X(kIntConstant) /* PyLong */ \
     X(kFloatConstant) /* PyFloat */ \
     X(kTensor) \
+    X(kArray) \
     X(kPySlice) /* Raw PyObject* slice */ \
     X(kPyTuple) /* Raw PyObject* tuple */ \
     X(kUserDefinedEnum) \
@@ -502,6 +505,10 @@ public:
 
     static BorrowedValue from_tensor(TensorBase* tensor) {
         return BorrowedValue(kTensor, tensor);
+    }
+
+    static BorrowedValue from_array(ArrayBase* array) {
+        return BorrowedValue(kArray, array);
     }
 
     static BorrowedValue from_misc_ir_var(PyObject* var) {
@@ -673,6 +680,15 @@ public:
     }
 
     // A slice may be stored either as a Python slice object or as a SliceValue
+    inline bool is_array() const {
+        return tag() == kArray;
+    }
+
+    inline ArrayBase* as_array() const {
+        CHECK(is_array());
+        return pointer<ArrayBase>();
+    }
+
     inline bool is_slice() const {
         return tag() == kPySlice || tag() == kSliceValue;
     }
@@ -798,6 +814,10 @@ public:
 
     static Value from_tensor(RefPtr<TensorBase>&& tensor) {
         return Value(BorrowedValue::kTensor, reinterpret_cast<PyObject*>(tensor.release()));
+    }
+
+    static Value from_array(RefPtr<ArrayBase>&& array) {
+        return Value(BorrowedValue::kArray, reinterpret_cast<PyObject*>(array.release()));
     }
 
     static Value none() {
@@ -1221,6 +1241,111 @@ static inline int append_to_string_builder(const DictValue& dict, StringBuilder*
     return 0;
 }
 
+
+
+struct ArrayBase {
+    struct Symbolic {
+        Value base_pointer;
+        Value shape_tuple;
+        Value strides_tuple;
+    };
+
+    struct Concrete {
+        void* base_pointer;
+        std::unique_ptr<int64_t[]> shape_and_strides;
+        DType dtype;
+        uint32_t ndim;
+    };
+
+    static_assert(sizeof(Symbolic) == 24);
+    static_assert(sizeof(Concrete) == 24);
+
+    PyObject_HEAD
+
+    bool is_symbolic;
+    DType index_dtype;
+    union {
+        Symbolic symb;
+        Concrete conc;
+    };
+
+    ~ArrayBase() = delete;  // destroy() is used instead
+
+    void destroy() {
+        if (is_symbolic)
+            symb.~Symbolic();
+        else
+            conc.~Concrete();
+    }
+
+    MemorySpace memory_space() const {
+        if (is_symbolic) {
+            DType ptr_dtype = symb.base_pointer.borrow().as_tensor()->dtype;
+            return pointer_dtype_memory_space(ptr_dtype);
+        } else {
+            // Concrete arrays are always in the generic space
+            return MemorySpace::GENERIC;
+        }
+    }
+
+    DType dtype() const {
+        if (is_symbolic) {
+            DType ptr_dtype = symb.base_pointer.borrow().as_tensor()->dtype;
+            return pointer_dtype_pointee(ptr_dtype);
+        } else {
+            return conc.dtype;
+        }
+    }
+
+    uint32_t ndim() const {
+        if (is_symbolic)
+            return symb.shape_tuple.borrow().as_borrowed_tuple_value().size();
+        else
+            return conc.ndim;
+    }
+
+    const int64_t* concrete_shape() const {
+        CHECK(!is_symbolic);
+        return conc.shape_and_strides.get();
+    }
+
+    const int64_t* concrete_strides() const {
+        CHECK(!is_symbolic);
+        return conc.shape_and_strides.get() + conc.ndim;
+    }
+
+    PyPtr get_shape_pytuple() const;
+
+    PyPtr get_strides_pytuple() const;
+};
+
+
+static inline void reference_add(ArrayBase& array) {
+    Py_INCREF(&array);
+}
+
+static inline void reference_remove(ArrayBase& array) {
+    Py_DECREF(&array);
+}
+
+
+// cuda.tile.Array
+struct TileArray : ArrayBase {
+    static PyTypeObject pytype;
+    ~TileArray() = delete;  // Appease MSVC
+};
+
+// cuda.lang.Array
+struct LangArray : ArrayBase {
+    static PyTypeObject pytype;
+    ~LangArray() = delete;  // Appease MSVC
+};
+
+static inline bool is_array_pytype(PyTypeObject* pytype) {
+    return pytype == &TileArray::pytype || pytype == &LangArray::pytype;
+}
+
+
 // Prints the value's repr(), e.g. raise(PyExc_IndexError, "Vector index ", key, ...)
 static inline int append_to_string_builder(BorrowedValue value, StringBuilder* sb) {
     return value.append_repr_to_builder(sb);
@@ -1247,6 +1372,10 @@ static inline int append_to_string_builder(UseType u, StringBuilder* sb) {
 
 bool is_tensor_pytype(PyTypeObject* pytype);
 PyPtr tensor_to_ir_var(TensorBase* tensor);
+PyPtr array_to_ir_var(ArrayBase* array);
+
+// `var` must have an ArrayTy type
+RefPtr<ArrayBase> symbolic_array_from_ir_var(PyObject* var);
 
 BorrowedValue borrowed_value_from_pyobject(PyObject* pyobj);
 

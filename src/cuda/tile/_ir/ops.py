@@ -476,9 +476,9 @@ def getattr_array_strides_impl(object: Var, name: Var):
     return build_tuple(object.get_aggregate().strides)
 
 
-@array_impl_registry.impl(getattr, overload=(ArrayTy, "slice"))
-@array_impl_registry.impl(getattr, overload=(ArrayTy, "tiled_view"))
-@array_impl_registry.impl(getattr, overload=(ArrayTy, "get_raw_memory"))
+@impl(getattr, overload=(ArrayTy, "slice"))
+@impl(getattr, overload=(ArrayTy, "tiled_view"))
+@impl(getattr, overload=(ArrayTy, "get_raw_memory"))
 def getattr_array_method(object: Var, name: Var):
     name = require_constant_str(name)
     unbound_func = getattr(ct.Array, name)
@@ -494,7 +494,7 @@ class ForeignPointerCast(Operation, opcode="foreign_pointer_cast"):
         return ctx.get_value(self.pointer)
 
 
-@array_impl_registry.impl(getattr, overload=(ArrayTy, "foreign_pointer"))
+@impl(getattr, overload=(ArrayTy, "foreign_pointer"))
 def getattr_array_foreign_pointer_impl(object: Var, name: Var) -> Var:
     array_ty = require_array_type(object)
     array_value = object.get_aggregate()

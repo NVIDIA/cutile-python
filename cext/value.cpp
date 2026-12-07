@@ -489,6 +489,47 @@ static void append_tensor_type(const TensorBase* tensor, bool capitalize, String
     }
 }
 
+static void append_tensor_value(const TensorBase* tensor, StringBuilder* sb);
+
+static void append_array_shape_or_strides(ArrayBase* array, bool strides, StringBuilder* sb) {
+    sb->append("(");
+    uint32_t ndim = array->ndim();
+    if (array->is_symbolic) {
+        const Value* items = (strides ? array->symb.strides_tuple : array->symb.shape_tuple)
+            .borrow().as_borrowed_tuple_value().items();
+        for (uint32_t i = 0; i < ndim; ++i) {
+            if (i) sb->append(", ");
+            BorrowedValue val = items[i].borrow();
+            if (val.is_loosely_typed_scalar())
+                sb->append(val);
+            else if (val.is_tensor() && !val.as_tensor()->is_symbolic())
+                append_tensor_value(val.as_tensor(), sb);
+            else
+                sb->append("?");
+        }
+    } else {
+        const int64_t* items = strides ? array->concrete_strides() : array->concrete_shape();
+        for (uint32_t i = 0; i < ndim; ++i) {
+            if (i) sb->append(", ");
+            sb->append(items[i]);
+        }
+    }
+    if (ndim == 1) sb->append(",");
+    sb->append(")");
+}
+
+static void append_array_type(ArrayBase* array, StringBuilder* sb) {
+    sb->append_many("Array[", array->dtype(), ",");
+    append_array_shape_or_strides(array, false, sb);
+    sb->append(":");
+    append_array_shape_or_strides(array, true, sb);
+    if (array->index_dtype != k_int32)
+        sb->append_many(",index_dtype=", array->index_dtype);
+    if (array->memory_space() != MemorySpace::GENERIC)
+        sb->append_many(",memory_space=", array->memory_space());
+    sb->append("]");
+}
+
 void BorrowedValue::append_type_name_to_builder(StringBuilder* sb) const {
     switch (tag()) {
     case kUndefined:
@@ -507,6 +548,9 @@ void BorrowedValue::append_type_name_to_builder(StringBuilder* sb) const {
 
     case kTensor:
         append_tensor_type(as_tensor(), true, sb);
+        break;
+    case kArray:
+        append_array_type(as_array(), sb);
         break;
     case kNone:
     case kEllipsis:
@@ -559,6 +603,9 @@ BorrowedValue borrowed_value_from_pyobject(PyObject* pyobj) {
     PyTypeObject* ty = Py_TYPE(pyobj);
     if (is_tensor_pytype(ty))
         return BorrowedValue::from_tensor(reinterpret_cast<TensorBase*>(pyobj));
+
+    if (is_array_pytype(ty))
+        return BorrowedValue::from_array(reinterpret_cast<ArrayBase*>(pyobj));
 
     if (pyobj == Py_NotImplemented)
         return BorrowedValue::not_implemented();
@@ -4843,6 +4890,370 @@ static PyGetSetDef opaque_value_getset[] = {
 };
 
 
+// ----- Array -----
+
+static PyPtr make_int_tuple(const int64_t* values, size_t len) {
+    PyPtr ret = steal(PyTuple_New(len));
+    if (!ret) return {};
+    for (size_t i = 0; i < len; ++i) {
+        PyObject* pylong = PyLong_FromLongLong(values[i]);
+        if (!pylong) return {};
+        PyTuple_SET_ITEM(ret.get(), i, pylong);
+    }
+    return ret;
+}
+
+PyPtr ArrayBase::get_shape_pytuple() const {
+    if (is_symbolic)
+        return symb.shape_tuple.borrow().to_pyobject();
+    else
+        return make_int_tuple(conc.shape_and_strides.get(), conc.ndim);
+}
+
+PyPtr ArrayBase::get_strides_pytuple() const {
+    if (is_symbolic)
+        return symb.strides_tuple.borrow().to_pyobject();
+    else
+        return make_int_tuple(conc.shape_and_strides.get() + conc.ndim, conc.ndim);
+}
+
+static PyObject* ArrayBase_get_dtype(PyObject* self, void*) {
+    return Py_XNewRef(dtype_to_pyobject(reinterpret_cast<ArrayBase*>(self)->dtype()));
+}
+
+static PyObject* ArrayBase_get_ndim(PyObject* self, void*) {
+    return PyLong_FromUnsignedLong(reinterpret_cast<ArrayBase*>(self)->ndim());
+}
+
+static PyObject* ArrayBase_get_shape(PyObject* self, void*) {
+    return reinterpret_cast<ArrayBase*>(self)->get_shape_pytuple().release();
+}
+
+static PyObject* ArrayBase_get_strides(PyObject* self, void*) {
+    return reinterpret_cast<ArrayBase*>(self)->get_strides_pytuple().release();
+}
+
+template <typename T>
+void array_dealloc(PyObject* self) {
+    auto free_func = Py_TYPE(self)->tp_free;
+    T* t = reinterpret_cast<T*>(self);
+    t->destroy();
+    free_func(self);
+}
+
+static PyObject* array_repr(PyObject* self) {
+    ArrayBase* array = reinterpret_cast<ArrayBase*>(self);
+    StringBuilder sb;
+    sb.append_many("<array[", array->dtype(), ", ");
+    append_array_shape_or_strides(array, false, &sb);
+    sb.append("]>");
+    return sb.build().release();
+}
+
+static PyObject* array_method_slice(PyObject*, PyObject* args, PyObject* kwargs) {
+    static const char* keywords[] = {"axis", "start", "stop", nullptr};
+    PyObject *axis, *start, *stop;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OOO:slice", const_cast<char**>(keywords),
+                                     &axis, &start, &stop))
+        return nullptr;
+    return method_unsupported("Array.slice()");
+}
+
+
+// ----- cuda.tile.Array -----
+
+static PyObject* tile_array_method_tiled_view(PyObject*, PyObject* args, PyObject* kwargs) {
+    static const char* keywords[] = {"tile_shape", "padding_mode", "traversal_steps", nullptr};
+    PyObject* tile_shape;
+    PyObject* padding_mode = nullptr;
+    PyObject* traversal_steps = Py_None;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|$OO:tiled_view",
+                                     const_cast<char**>(keywords),
+                                     &tile_shape, &padding_mode, &traversal_steps))
+        return nullptr;
+    return method_unsupported("Array.tiled_view()");
+}
+
+static PyObject* tile_array_method_get_raw_memory(PyObject*, PyObject*) {
+    return method_unsupported("Array.get_raw_memory()");
+}
+
+static PyObject* tile_array_from_foreign(PyObject*, PyObject* args, PyObject* kwargs) {
+    static const char* keywords[] = {"pointer", "shape", "strides", nullptr};
+    PyObject *pointer, *shape, *strides;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OOO:from_foreign",
+                                     const_cast<char**>(keywords), &pointer, &shape, &strides))
+        return nullptr;
+    return method_unsupported("Array.from_foreign()");
+}
+
+static PyObject* tile_array_get_foreign_pointer(PyObject*, void*) {
+    return method_unsupported("Array.foreign_pointer");
+}
+
+static PyMethodDef tile_array_methods[] = {
+    {"from_foreign", reinterpret_cast<PyCFunction>(tile_array_from_foreign),
+     METH_VARARGS | METH_KEYWORDS | METH_STATIC, kDoc_TileArray_from_foreign},
+    {"get_raw_memory", tile_array_method_get_raw_memory, METH_NOARGS,
+     kDoc_TileArray_get_raw_memory},
+    {"slice", reinterpret_cast<PyCFunction>(array_method_slice),
+     METH_VARARGS | METH_KEYWORDS, kDoc_TileArray_slice},
+    {"tiled_view", reinterpret_cast<PyCFunction>(tile_array_method_tiled_view),
+     METH_VARARGS | METH_KEYWORDS, kDoc_TileArray_tiled_view},
+    {}
+};
+
+static PyGetSetDef tile_array_getset[] = {
+    {"dtype", ArrayBase_get_dtype, nullptr, kDoc_TileArray_dtype, nullptr},
+    {"foreign_pointer", tile_array_get_foreign_pointer, nullptr,
+     kDoc_TileArray_foreign_pointer, nullptr},
+    {"ndim", ArrayBase_get_ndim, nullptr, kDoc_TileArray_ndim, nullptr},
+    {"shape", ArrayBase_get_shape, nullptr, kDoc_TileArray_shape, nullptr},
+    {"strides", ArrayBase_get_strides, nullptr, kDoc_TileArray_strides, nullptr},
+    {}
+};
+
+PyTypeObject TileArray::pytype = {
+    .tp_name = "cuda.tile.Array",
+    .tp_basicsize = sizeof(TileArray),
+    .tp_dealloc = array_dealloc<TileArray>,
+    .tp_repr = array_repr,
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_doc = kDoc_TileArray,
+    .tp_methods = tile_array_methods,
+    .tp_getset = tile_array_getset
+};
+
+
+// ----- cuda.lang.Array -----
+
+static PyObject* lang_array_from_parts(PyObject*, PyObject* args, PyObject* kwargs) {
+    static const char* keywords[] = {"pointer", "shape", "strides", nullptr};
+    PyObject *pointer, *shape;
+    PyObject* strides = Py_None;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OO|O:from_parts",
+                                     const_cast<char**>(keywords), &pointer, &shape, &strides))
+        return nullptr;
+    return method_unsupported("Array.from_parts()");
+}
+
+static PyObject* lang_array_method_pointer(PyObject*, PyObject* args, PyObject* kwargs) {
+    static const char* keywords[] = {"index_or_indices", nullptr};
+    PyObject* index_or_indices = Py_None;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|O:pointer", const_cast<char**>(keywords),
+                                     &index_or_indices))
+        return nullptr;
+    return method_unsupported("Array.pointer()");
+}
+
+static PyObject* lang_array_method_permute(PyObject*, PyObject* args, PyObject* kwargs) {
+    static const char* keywords[] = {"dims", nullptr};
+    PyObject* dims = Py_None;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|O:permute", const_cast<char**>(keywords),
+                                     &dims))
+        return nullptr;
+    return method_unsupported("Array.permute()");
+}
+
+static PyMethodDef lang_array_methods[] = {
+    {"from_parts", reinterpret_cast<PyCFunction>(lang_array_from_parts),
+     METH_VARARGS | METH_KEYWORDS | METH_STATIC, kDoc_LangArray_from_parts},
+    {"permute", reinterpret_cast<PyCFunction>(lang_array_method_permute),
+     METH_VARARGS | METH_KEYWORDS, kDoc_LangArray_permute},
+    {"pointer", reinterpret_cast<PyCFunction>(lang_array_method_pointer),
+     METH_VARARGS | METH_KEYWORDS, kDoc_LangArray_pointer},
+    {"slice", reinterpret_cast<PyCFunction>(array_method_slice),
+     METH_VARARGS | METH_KEYWORDS, kDoc_LangArray_slice},
+    {}
+};
+
+static PyGetSetDef lang_array_getset[] = {
+    {"dtype", ArrayBase_get_dtype, nullptr, kDoc_LangArray_dtype, nullptr},
+    {"ndim", ArrayBase_get_ndim, nullptr, kDoc_LangArray_ndim, nullptr},
+    {"shape", ArrayBase_get_shape, nullptr, kDoc_LangArray_shape, nullptr},
+    {"strides", ArrayBase_get_strides, nullptr, kDoc_LangArray_strides, nullptr},
+    {}
+};
+
+// `array[index]` reads an element or creates a view
+static PyObject* lang_array_mp_subscript(PyObject*, PyObject*) {
+    return method_unsupported("Array indexing");
+}
+
+// `array[index] = value` writes an element.
+// Also called with value == nullptr for `del array[index]`.
+static int lang_array_mp_ass_subscript(PyObject*, PyObject*, PyObject* value) {
+    if (value)
+        method_unsupported("Array item assignment");
+    else
+        raise(PyExc_TypeError, "Array items cannot be deleted");
+    return -1;
+}
+
+static PyMappingMethods lang_array_mapping_methods = {
+    .mp_subscript = lang_array_mp_subscript,
+    .mp_ass_subscript = lang_array_mp_ass_subscript,
+};
+
+PyTypeObject LangArray::pytype = {
+    .tp_name = "cuda.lang.Array",
+    .tp_basicsize = sizeof(LangArray),
+    .tp_dealloc = array_dealloc<LangArray>,
+    .tp_repr = array_repr,
+    .tp_as_mapping = &lang_array_mapping_methods,
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_doc = kDoc_LangArray,
+    .tp_methods = lang_array_methods,
+    .tp_getset = lang_array_getset
+};
+
+
+// ----- Arrays: conversion from and to ir.Var -----
+
+static RefPtr<ArrayBase> array_symbolic_new(PyTypeObject* pytype) {
+    PyObject* obj = pytype->tp_alloc(pytype, 0);
+    if (!obj) return {};
+
+    ArrayBase* ret = reinterpret_cast<ArrayBase*>(obj);
+    ret->is_symbolic = true;
+    new (&ret->symb) ArrayBase::Symbolic();
+    return steal(ret);
+}
+
+// Arrays of cuda.tile and cuda.lang are told apart by their typing hooks,
+// the same way as tiles and scalars
+static Result<PyTypeObject*> array_pytype_from_ir_type(PyObject* ty, PyObject* index_dtype) {
+    PyPtr typing_hooks = getattr(ty, "typing_hooks");
+    if (!typing_hooks) return ErrorRaised;
+    PyPtr shape = steal(PyTuple_New(0));
+    if (!shape) return ErrorRaised;
+    PyPtr scalar_ty = steal(PyObject_CallMethod(typing_hooks.get(), "get_tensor_like_type",
+                                                "(OO)", index_dtype, shape.get()));
+    if (!scalar_ty) return ErrorRaised;
+    static LazyImporter tile_ty_importer;
+    PyObject* tile_ty = tile_ty_importer.get("cuda.tile._ir.type", "TileTy");
+    if (!tile_ty) return ErrorRaised;
+    int is_tile = PyObject_IsInstance(scalar_ty.get(), tile_ty);
+    if (is_tile < 0) return ErrorRaised;
+    return is_tile ? &TileArray::pytype : &LangArray::pytype;
+}
+
+// `var` must be a scalar item of an ArrayValue, e.g. the base pointer or a shape item
+static RefPtr<TensorBase> array_item_from_ir_var(PyObject* var) {
+    PyPtr ty = steal(PyObject_CallMethod(var, "get_type", nullptr));
+    if (!ty) return {};
+    PyPtr sym = steal(PyObject_CallMethod(ty.get(), "make_symbol", "(O)", var));
+    if (!sym) return {};
+    if (!is_tensor_pytype(Py_TYPE(sym.get()))) {
+        raise(PyExc_AssertionError, "Array item must be a tensor, not ",
+              Py_TYPE(sym.get())->tp_name);
+        return {};
+    }
+    return steal(reinterpret_cast<TensorBase*>(sym.release()));
+}
+
+static Result<Value> array_item_tuple_from_ir_vars(PyObject* vars) {
+    if (!PyTuple_Check(vars))
+        return raise(PyExc_AssertionError, "Array shape and strides must be tuples, not ",
+                     Py_TYPE(vars)->tp_name);
+    size_t size = static_cast<size_t>(PyTuple_GET_SIZE(vars));
+    RefPtr<TupleValue> tuple = TupleValue::create_undefined(size);
+    for (size_t i = 0; i < size; ++i) {
+        RefPtr<TensorBase> item = array_item_from_ir_var(PyTuple_GET_ITEM(vars, i));
+        if (!item) return ErrorRaised;
+        tuple->items()[i] = Value::from_tensor(std::move(item));
+    }
+    return Value::from_tuple_value(std::move(tuple));
+}
+
+RefPtr<ArrayBase> symbolic_array_from_ir_var(PyObject* var) {
+    PyPtr ty = steal(PyObject_CallMethod(var, "get_type", nullptr));
+    if (!ty) return {};
+    PyPtr index_dtype_obj = getattr(ty, "index_dtype");
+    if (!index_dtype_obj) return {};
+    std::optional<DType> index_dtype = dtype_from_pyobject(index_dtype_obj.get());
+    if (!index_dtype.has_value()) {
+        raise(PyExc_AssertionError, "Array index_dtype must be a DType, not ",
+              Py_TYPE(index_dtype_obj.get())->tp_name);
+        return {};
+    }
+
+    PyPtr agg = steal(PyObject_CallMethod(var, "get_aggregate", nullptr));
+    if (!agg) return {};
+    PyPtr base_ptr_var = getattr(agg, "base_ptr");
+    if (!base_ptr_var) return {};
+    PyPtr shape_vars = getattr(agg, "shape");
+    if (!shape_vars) return {};
+    PyPtr strides_vars = getattr(agg, "strides");
+    if (!strides_vars) return {};
+
+    RefPtr<TensorBase> base_ptr = array_item_from_ir_var(base_ptr_var.get());
+    if (!base_ptr) return {};
+    CHECK(is_pointer_dtype(base_ptr->dtype));
+    Result<Value> shape = array_item_tuple_from_ir_vars(shape_vars.get());
+    if (!shape.is_ok()) return {};
+    Result<Value> strides = array_item_tuple_from_ir_vars(strides_vars.get());
+    if (!strides.is_ok()) return {};
+    CHECK(shape->borrow().as_borrowed_tuple_value().size()
+          == strides->borrow().as_borrowed_tuple_value().size());
+
+    Result<PyTypeObject*> pytype = array_pytype_from_ir_type(ty.get(), index_dtype_obj.get());
+    if (!pytype.is_ok()) return {};
+    RefPtr<ArrayBase> ret = array_symbolic_new(*pytype);
+    if (!ret) return {};
+    ret->index_dtype = *index_dtype;
+    ret->symb.base_pointer = Value::from_tensor(std::move(base_ptr));
+    ret->symb.shape_tuple = std::move(*shape);
+    ret->symb.strides_tuple = std::move(*strides);
+    return ret;
+}
+
+static PyObject* py_make_symbolic_array(PyObject*, PyObject* var) {
+    return reinterpret_cast<PyObject*>(symbolic_array_from_ir_var(var).release());
+}
+
+static PyPtr array_item_tuple_to_ir_vars(BorrowedValue tuple) {
+    const TupleValue& tuple_value = tuple.as_borrowed_tuple_value();
+    PyPtr ret = steal(PyTuple_New(tuple_value.size()));
+    if (!ret) return {};
+    for (size_t i = 0; i < tuple_value.size(); ++i) {
+        PyPtr var = tensor_to_ir_var(tuple_value[i].borrow().as_tensor());
+        if (!var) return {};
+        PyTuple_SET_ITEM(ret.get(), i, var.release());
+    }
+    return ret;
+}
+
+PyPtr array_to_ir_var(ArrayBase* array) {
+    if (!array->is_symbolic) {
+        raise(PyExc_TypeError, "Array must be symbolic, not concrete");
+        return {};
+    }
+    PyPtr base_ptr = tensor_to_ir_var(array->symb.base_pointer.borrow().as_tensor());
+    if (!base_ptr) return {};
+    PyPtr shape = array_item_tuple_to_ir_vars(array->symb.shape_tuple.borrow());
+    if (!shape) return {};
+    PyPtr strides = array_item_tuple_to_ir_vars(array->symb.strides_tuple.borrow());
+    if (!strides) return {};
+    PyObject* index_dtype = dtype_to_pyobject(array->index_dtype);
+    if (!index_dtype) return {};
+
+    static LazyImporter build_array_importer;
+    PyObject* build_array = build_array_importer.get("cuda.tile._ir.core_ops", "build_array");
+    if (!build_array) return {};
+    return steal(PyObject_CallFunctionObjArgs(build_array, base_ptr.get(), shape.get(),
+                                              strides.get(), index_dtype, nullptr));
+}
+
+static PyObject* py_array_to_ir_var(PyObject*, PyObject* arg) {
+    if (!is_array_pytype(Py_TYPE(arg))) {
+        raise(PyExc_TypeError, "Argument must be an Array, not ", Py_TYPE(arg)->tp_name);
+        return nullptr;
+    }
+    return array_to_ir_var(reinterpret_cast<ArrayBase*>(arg)).release();
+}
+
+
 // ----- Module initialization -----
 
 // Number methods shared by all tensor types
@@ -4964,6 +5375,8 @@ static PyMethodDef value_functions[] = {
     {"_binary_wrapping_arithmetic_tensorlike", py_binary_wrapping_arithmetic_tensorlike,
      METH_VARARGS, nullptr},
     {"_make_symbolic_tensor", py_make_symbolic_tensor, METH_VARARGS, nullptr},
+    {"_make_symbolic_array", py_make_symbolic_array, METH_O, nullptr},
+    {"_array_to_ir_var", py_array_to_ir_var, METH_O, nullptr},
     {"_make_constant_0d_tensor", py_make_constant_0d_tensor, METH_VARARGS, nullptr},
     {"_tensor_to_ir_var", py_tensor_to_ir_var, METH_O, nullptr},
     {"encode_float", reinterpret_cast<PyCFunction>(py_encode_float), METH_FASTCALL, nullptr},
@@ -5015,6 +5428,8 @@ Status value_module_init(PyObject* m) {
     if (!add_type(m, &Vector::pytype, "Vector")) return ErrorRaised;
     if (!add_type(m, &Pointer::pytype, "Pointer")) return ErrorRaised;
     if (!add_type(m, &OpaqueValue::pytype, "OpaqueValue")) return ErrorRaised;
+    if (!add_type(m, &TileArray::pytype, "_TileArray")) return ErrorRaised;
+    if (!add_type(m, &LangArray::pytype, "_LangArray")) return ErrorRaised;
 
     if (PyModule_AddFunctions(m, value_functions) < 0) return ErrorRaised;
 

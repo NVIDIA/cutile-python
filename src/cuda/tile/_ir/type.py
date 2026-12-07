@@ -16,10 +16,10 @@ from typing import TYPE_CHECKING
 
 from typing_extensions import override
 
-from cuda.tile._cext import _make_symbolic_tensor, _make_constant_0d_tensor
+from cuda.tile._cext import _make_symbolic_tensor, _make_constant_0d_tensor, \
+    _make_symbolic_array
 from cuda.tile._exception import Loc, TileTypeError
 from cuda.tile._memory_model import MemorySpace
-from cuda.tile._stub import Array
 from cuda.tile._numeric_semantics import PaddingMode
 from .aggregate_value import AggregateValue
 from cuda.tile._datatype import DType, PointerInfo
@@ -550,7 +550,7 @@ class ArrayTy(Type):
         self.typing_hooks = typing_hooks
 
     def make_symbol(self, var: "Var") -> Any:
-        return SymbolicArray(var)
+        return _make_symbolic_array(var)
 
     def is_aggregate(self) -> bool:
         # Even though arrays are actually represented with TensorViews, they can't be
@@ -594,46 +594,6 @@ class ArrayValue(AggregateValue):
 
     def as_tuple(self) -> tuple["Var", ...]:
         return self.base_ptr, *self.shape, *self.strides
-
-
-class SymbolicArray(Symbol, Array):
-    def __init__(self, var: "Var"):
-        Symbol.__init__(self, var)
-
-    @property
-    def dtype(self):
-        ty = self._var.get_type()
-        assert isinstance(ty, ArrayTy)
-        return ty.dtype
-
-    @property
-    def shape(self):
-        agg = self._var.get_aggregate()
-        assert isinstance(agg, ArrayValue)
-        return tuple(var2sym(v) for v in agg.shape)
-
-    @property
-    def strides(self):
-        agg = self._var.get_aggregate()
-        assert isinstance(agg, ArrayValue)
-        return tuple(var2sym(v) for v in agg.strides)
-
-    @property
-    def ndim(self) -> int:
-        ty = self._var.get_type()
-        assert isinstance(ty, ArrayTy)
-        return ty.ndim
-
-    def __repr__(self):
-        ty = self._var.get_type()
-        assert isinstance(ty, ArrayTy)
-        agg = self._var.get_aggregate()
-        assert isinstance(agg, ArrayValue)
-
-        shape_str = ", ".join(str(s.get_constant()) if s.is_constant() else "?"
-                              for s in agg.shape)
-
-        return f"<array[{ty.dtype}, ({shape_str})]>"
 
 
 # ============== TensorView Type ===============
@@ -893,7 +853,7 @@ class TypeTy(Type):
 
 @dataclass(frozen=True)
 class FunctionTy(Type):
-    func: FunctionType | BuiltinFunctionType
+    func: FunctionType | BuiltinFunctionType | MethodDescriptorType
 
     def __str__(self):
         return str(self.func)

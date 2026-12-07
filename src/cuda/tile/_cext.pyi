@@ -8,7 +8,8 @@ from cuda.lang._enums import MemoryOrder, VectorReduction
 from cuda.tile._context import TileContextConfig
 from cuda.tile._exception import FunctionDesc, Loc
 from cuda.tile._memory_model import MemoryScope, MemorySpace
-from cuda.tile._numeric_semantics import RoundingMode
+from cuda.tile._numeric_semantics import RoundingMode, PaddingMode
+from cuda.tile._stub import Constant, RawArrayMemory, Shape, TiledView
 
 Dim3: TypeAlias = tuple[int] | tuple[int, int] | tuple[int, int, int]
 
@@ -1054,12 +1055,384 @@ class OpaqueValue:
         """
 
 
+# cuda.tile.Array
+class _TileArray:
+    """Class for |global array| objects."""
+
+    @property
+    def dtype(self) -> "DType":
+        """The |data type| of the |array|'s elements.
+
+        Returns:
+            DType (constant):
+        """
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        """The number of elements in each of the |array|'s dimensions.
+
+        Returns:
+            tuple[int32 | int64, ...]: Uses the array's index dtype (``int32``
+                by default). Dimensions may be runtime values or compile-time
+                constants; see :class:`ArrayAnnotation`.
+        """
+
+    @property
+    def strides(self) -> tuple[int, ...]:
+        """The number of elements to step in each dimension while traversing the |array|.
+
+        Returns:
+            tuple[int32 | int64, ...]: Uses the array's index dtype (``int32``
+                by default). Dimensions may be runtime values or compile-time
+                constants; see :class:`ArrayAnnotation`.
+        """
+
+    @property
+    def ndim(self) -> int:
+        """The number of dimensions in the |array|.
+
+        Returns:
+            int (constant):
+        """
+
+    def slice(self, axis, start, stop) -> "_TileArray":
+        """Creates a view of the |array| sliced along a single `axis`.
+
+        The returned array references the same underlying memory as |array|,
+        but with a restricted range from index `start` (inclusive) to `stop` (exclusive)
+        along the specified axis. No data is copied.
+
+        `axis` must be a constant integer. Negative values are supported and count
+        from the last dimension (e.g., ``axis=-1`` refers to the last axis).
+
+        `start` and `stop` must be integers (scalars or 0D tiles).
+        They must satisfy ``0 <= start < N`` and ``start <= stop <= N``, where ``N``
+        is the size of `array` along the sliced axis.
+
+        For example, consider a 2-dimensional array ``A`` of shape ``(M, N)``.
+        Slicing along axis 0 from `start` to `stop` produces an array of
+        shape ``(stop - start, N)``:
+
+        .. testcode::
+            :template: setup_only.py
+
+            @ct.kernel
+            def kernel(x):
+                sub = x.slice(axis=0, start=1, stop=3)
+                print(ct.load(sub, (0, 0), shape=(2, 4)))
+
+            x = torch.arange(16, device='cuda:0').reshape(4, 4)
+            ct.launch(stream, (1,), kernel, (x,))
+
+        .. testoutput::
+
+            [[4, 5, 6, 7], [8, 9, 10, 11]]
+
+        Using NumPy slice notation for illustration, this is equivalent to::
+
+            sub = A[start:stop, :]  # NumPy notation for reference only
+
+        The slice bounds can be dynamic (runtime values):
+
+        .. testcode::
+            :template: setup_only.py
+
+            @ct.kernel
+            def kernel(x, offset, length):
+                sub = x.slice(axis=0, start=offset, stop=offset+length)
+                print(ct.load(sub, (0,), shape=(4,)))
+                print(ct.load(sub, (1,), shape=(4,)))
+
+            x = torch.arange(16, device='cuda:0')
+            ct.launch(stream, (1,), kernel, (x, 8, 8))
+
+        .. testoutput::
+
+            [8, 9, 10, 11]
+            [12, 13, 14, 15]
+
+        """
+
+    def tiled_view(self, tile_shape: Constant[Shape], *,
+                   padding_mode: PaddingMode = PaddingMode.UNDETERMINED,
+                   traversal_steps: Optional[Constant[Shape]] = None) -> "TiledView":
+        """Creates a |tiled view| of this array with a fixed `tile_shape`.
+
+        The resulting :class:`TiledView` partitions this array into a grid of
+        equally sized tiles.
+
+        Args:
+            tile_shape (tuple[const int,...]): The shape of each tile in the view.
+                Must have the same rank as this array.
+            padding_mode (PaddingMode): The value used to pad tiles that extend
+                beyond the array boundaries. By default, the padding value is
+                undetermined.
+            traversal_steps (tuple[const int, ...], optional): Number of
+                elements between consecutive tile origins along each axis. Must
+                have the same rank as the array, or be ``None`` (default).
+
+                - ``None`` or ``traversal_steps[i] == tile_shape[i]``: tiles
+                  partition axis *i* with no overlap or gaps.
+                - ``traversal_steps[i] < tile_shape[i]``: tiles overlap along
+                  axis *i*.
+                - ``traversal_steps[i] > tile_shape[i]``: gaps between tiles
+                  along axis *i*.
+
+                (Since CTK 13.3)
+
+        Returns:
+            TiledView:
+
+        Examples:
+
+            .. testcode::
+                :template: setup_only.py
+
+                @ct.kernel
+                def kernel(x):
+                    tv = x.tiled_view((2, 4))
+                    print(tv.load((0, 0)))
+                    print(tv.load((1, 0)))
+                    # traversal_steps=(1, 4): advance 1 row per step, tiles overlap
+                    tv2 = x.tiled_view((2, 4), traversal_steps=(1, 4))
+                    print(tv2.load((0, 0)))
+                    print(tv2.load((1, 0)))
+
+                x = torch.arange(16, device='cuda:0').reshape(4, 4)
+                ct.launch(stream, (1,), kernel, (x,))
+
+            .. testoutput::
+
+                [[0, 1, 2, 3], [4, 5, 6, 7]]
+                [[8, 9, 10, 11], [12, 13, 14, 15]]
+                [[0, 1, 2, 3], [4, 5, 6, 7]]
+                [[4, 5, 6, 7], [8, 9, 10, 11]]
+
+        .. seealso::
+            :ref:`Tiled Views <data-tiled-views>`
+        """
+
+    @property
+    def foreign_pointer(self) -> "Tile":
+        """Returns the array base pointer as a foreign pointer.
+
+        A foreign pointer can be passed to a foreign call or used to construct
+        an array with :py:meth:`Array.from_foreign`. It does not support
+        numeric or ordinary pointer operations.
+
+        Returns:
+            Tile: A scalar tile containing the foreign pointer.
+
+        Examples:
+
+            .. testcode::
+                :template: setup_only.py
+
+                @ct.kernel
+                def kernel(x):
+                    pointer = x.foreign_pointer
+                    view = ct.Array.from_foreign(pointer, x.shape, x.strides)
+                    print(ct.load(view, (0,), shape=(4,)))
+
+                x = torch.arange(4, device="cuda:0")
+                ct.launch(stream, (1,), kernel, (x,))
+
+            .. testoutput::
+
+                [0, 1, 2, 3]
+        """
+
+    @staticmethod
+    def from_foreign(pointer, shape, strides) -> "_TileArray":
+        """Constructs an array from a foreign pointer and metadata.
+
+        Shape and strides must be equal-length tuples of non-negative signed integer
+        scalar values.
+
+        Args:
+            pointer (Tile): Scalar foreign pointer as result array's base pointer.
+            shape (tuple[const int | signed integer scalar, ...]): Number of elements in
+                each dimension.
+            strides (tuple[const int | signed integer scalar, ...]): Number of elements
+                to step in each dimension.
+
+        Returns:
+            Array: An array with the foreign pointer's pointee dtype and the supplied metadata.
+
+        Examples:
+
+            .. testcode::
+                :template: setup_only.py
+
+                @ct.kernel
+                def kernel(x):
+                    pointer = x.foreign_pointer
+                    view = ct.Array.from_foreign(pointer, x.shape, x.strides)
+                    print(ct.load(view, (0,), shape=(4,)))
+
+                x = torch.arange(4, device="cuda:0")
+                ct.launch(stream, (1,), kernel, (x,))
+
+            .. testoutput::
+
+                [0, 1, 2, 3]
+        """
+
+    def get_raw_memory(self) -> "RawArrayMemory":
+        """Returns an object that allows loading and storing by element offset.
+
+        The returned object holds the array's base pointer. Use
+        :py:meth:`RawArrayMemory.load_offset`
+        and :py:meth:`RawArrayMemory.store_offset` with an offset in **elements** (no shape/stride
+        index calculation). Useful when you already have memory offsets.
+
+        Returns:
+            RawArrayMemory:
+        """
+
+
+# cuda.lang.Array
+class _LangArray:
+    """
+    N-dimensional array type.
+
+    Indexing every dimension with an integer accesses one element.
+    Partial indexing or slices return an ``Array`` view.
+
+    Examples:
+
+    .. testcode::
+        :template: kernel_wrapper.py
+
+        array = cl.shared_array(4, cl.int32)
+
+        # Integer indexing.
+        array[1] = 7
+        print(array[1])
+
+        # Slice indexing returns a view.
+        array_view = array[1:3]
+        array_view[0] = 9
+        print(array[1])
+
+    .. testoutput::
+
+        7
+        9
+    """
+
+    @staticmethod
+    def from_parts(
+        pointer: Pointer,
+        shape: int | tuple[int, ...],
+        strides: int | tuple[int, ...] | None = None,
+    ) -> "_LangArray":
+        """Create an array from a pointer, shape, and optional strides.
+
+        The pointer sets the array data type, so the pointer must be typed.
+        If ``strides`` is ``None``, the array uses contiguous row-major strides.
+
+        Args:
+            pointer: Typed pointer to the first array element.
+            shape: Number of elements in each array dimension.
+            strides: Step in elements for each dimension.
+
+        Returns:
+            Array that refers to the memory at ``pointer``.
+
+        Examples:
+
+        .. testcode::
+            :template: kernel_wrapper.py
+
+            smem_array = cl.shared_array(1, cl.int32)
+            smem_array[0] = 5
+
+            smem_ptr = smem_array.pointer()
+            smem_array_2 = cl.Array.from_parts(smem_ptr, 1)
+
+            # Assignment through the new array changes memory referenced by the
+            # original array.
+            smem_array_2[0] = 7
+            print(smem_array[0])
+
+        .. testoutput::
+
+            7
+        """
+
+    @property
+    def dtype(self): ...
+
+    @property
+    def ndim(self): ...
+
+    @property
+    def shape(self): ...
+
+    @property
+    def strides(self): ...
+
+    def slice(self, axis, start, stop) -> "_LangArray":
+        """Creates a view of the array sliced along a single `axis`.
+
+        The returned array references the same memory, restricted to the range from
+        index `start` (inclusive) to `stop` (exclusive) along `axis`. No data is copied.
+
+        `axis` must be a constant integer. Negative values count from the last dimension.
+        """
+
+    def pointer(
+        self, index_or_indices: int | tuple[int, ...] | None = None
+    ) -> "Pointer":
+        """Return a pointer to an array element.
+
+        With no index, return a pointer to the first element. With a scalar
+        index or tuple of scalar indices, return a pointer to the specified
+        element. This is equivalent to ``&array[index]`` in CUDA C++.
+        """
+        ...
+
+    def permute(self, dims: Optional[tuple[int, ...]] = None) -> "_LangArray":
+        """Return an array view with its dimensions reordered.
+
+        Args:
+            dims: Compile time constant tuple specifying the input axis for
+                  each output axis. If ``None``, reverse the order of all axes.
+        """
+        ...
+
+    def __setitem__(self, indices: int | tuple[int, ...],
+                    value: Scalar | Pointer | Vector | int | float | bool):
+        """Assign ``value`` to index given by ``indices``.
+        Equivalent to ``self.pointer(indices).store(value)``.
+        """
+        ...
+
+    def __getitem__(self, indices: int | slice | tuple[int | slice, ...]
+                    ) -> "Scalar | Pointer | Vector | _LangArray":
+        """Retrieve value or view given by ``indices``.
+        When every dimension is indexed by an integer, this is equivalent to
+        ``self.pointer(indices).load()``.
+        Partial indexing or slices return an ``Array`` view.
+        """
+        ...
+
+
 def _tensor_to_ir_var(tensor: Tile | Scalar | Vector | Pointer | OpaqueValue, /) -> Any:
     ...
 
 
 def _make_symbolic_tensor(var: Any, use_tile: bool, /) \
         -> Tile | Scalar | Vector | Pointer | OpaqueValue:
+    ...
+
+
+def _make_symbolic_array(var: Any, /) -> _TileArray | _LangArray:
+    ...
+
+
+def _array_to_ir_var(array: _TileArray | _LangArray, /) -> Any:
     ...
 
 
