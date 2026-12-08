@@ -8,6 +8,7 @@ import re
 from ctypes import (c_char_p, POINTER, c_void_p, c_int, c_uint64, pointer, CFUNCTYPE, c_uint,
                     c_int32, c_float, byref)
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 import torch.cuda
@@ -154,6 +155,40 @@ def test_export_compat_cutile_python_v1():
 def kernel_static_shape(a, out):
     t = ct.load(a, (0,), (8,))
     ct.store(out, (0,), t + 1)
+
+
+def _export_debug_info(output_format, **kwargs):
+    arg = ct.compilation.ArrayConstraint(ct.float32, 1, index_dtype=ct.int32,
+                                         stride_lower_bound_incl=0,
+                                         alias_groups=(), may_alias_internally=False)
+    sig = ct.compilation.KernelSignature([arg, arg],
+                                         ct.compilation.CallingConvention.cutile_python_v1())
+    output = BytesIO()
+    ct.compilation.export_kernel(kernel_static_shape, [sig], output, gpu_code="sm_100",
+                                 output_format=output_format, **kwargs)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("debug_info, has_line, has_full", [
+    (None, True, False),
+    ("line", True, False),
+    ("full", True, True),
+    ("none", False, False),
+])
+def test_export_cubin_debug_info(debug_info, has_line, has_full):
+    kwargs = {} if debug_info is None else {"debug_info": debug_info}
+    cubin = _export_debug_info("cubin", **kwargs)
+    assert (b".debug_line\0" in cubin) == has_line
+    assert (b".debug_info\0" in cubin) == has_full
+
+
+def test_export_bytecode_debug_info():
+    source_name = Path(__file__).name.encode()
+    default = _export_debug_info("tileir_bytecode")
+    assert source_name in default
+    assert _export_debug_info("tileir_bytecode", debug_info="line") == default
+    assert _export_debug_info("tileir_bytecode", debug_info="full") == default
+    assert source_name not in _export_debug_info("tileir_bytecode", debug_info="none")
 
 
 def test_export_compat_static_shape():

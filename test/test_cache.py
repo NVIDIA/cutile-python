@@ -50,6 +50,14 @@ def test_cache_key_device_debug_differs():
     assert cache_key("v1", "sm_90", 0, b"data", True) != base
 
 
+def test_cache_key_lineinfo_compatibility():
+    # Key generated before the lineinfo option existed, when it was always enabled.
+    legacy_key = "3da1b309a38164be494da343fd8e72f96b45e8b3de4dd1e20ad939a39e1dbc03"
+    assert cache_key("v1", "sm_90", 3, b"data") == legacy_key
+    assert cache_key("v1", "sm_90", 3, b"data", lineinfo=True) == legacy_key
+    assert cache_key("v1", "sm_90", 3, b"data", lineinfo=False) != legacy_key
+
+
 def test_metadata():
     first = "--- !Passed\nName: First\n...\n"
     second = "--- !Failure\nName: Second\n...\n"

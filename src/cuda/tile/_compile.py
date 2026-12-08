@@ -59,7 +59,8 @@ from cuda.tile._debug import (
     CUDA_TILE_TESTING_DISABLE_TOKEN_ORDER,
     CUDA_TILE_DUMP_BYTECODE,
     CUDA_TILE_DUMP_TILEIR,
-    EXPERIMENTAL_CUDA_TILE_DEBUG_BUILD,
+    _DEFAULT_DEVICE_DEBUG_INFO,
+    _DebugInfo,
 )
 
 from cuda.tile._passes.dataflow_analysis import DataflowResult, dataflow_analysis
@@ -584,7 +585,8 @@ def compile_tile(ann_func: AnnotatedFunction | FunctionType,
                  bytecode_version: bc.BytecodeVersion | None = None,
                  return_final_ir: bool = False,
                  return_bytecode: bool = False,
-                 return_cubin: bool = True) -> CompilationResult:
+                 return_cubin: bool = True,
+                 debug_info: _DebugInfo = _DEFAULT_DEVICE_DEBUG_INFO) -> CompilationResult:
     if isinstance(ann_func, FunctionType):
         ann_func = get_annotated_function(ann_func)
     elif not isinstance(ann_func, AnnotatedFunction):
@@ -621,7 +623,7 @@ def compile_tile(ann_func: AnnotatedFunction | FunctionType,
         return CompilationResult(signatures, final_ir=ir_keeper.final_ir)
 
     bytecode_result = _get_bytecode(
-        ir_keeper, compiler_options, anonymize_debug_info=False
+        ir_keeper, compiler_options, anonymize_debug_info=debug_info == "none"
     )
     bytecode_buf = bytecode_result.bytecode
 
@@ -671,10 +673,10 @@ def compile_tile(ann_func: AnnotatedFunction | FunctionType,
     elif compiler_ver is None:
         logger.warning("disk cache disabled: compiler version is unknown")
     else:
-        effective_opt, device_debug = _tileiras_effective_opt_and_device_debug(
-            compiler_options, sm_arch)
+        effective_opt = _tileiras_opt_level(compiler_options, sm_arch, debug_info)
         key = cache_key(
-            compiler_ver, sm_arch, effective_opt, bytecode_buf, device_debug,
+            compiler_ver, sm_arch, effective_opt, bytecode_buf, device_debug=debug_info == "full",
+            lineinfo=debug_info != "none",
             preview_features=bytecode_result.preview_features,
             linker_inputs=tuple(
                 (str(path), version) for path, version in bytecode_result.linker_inputs),
@@ -700,6 +702,7 @@ def compile_tile(ann_func: AnnotatedFunction | FunctionType,
                                        timeout_sec=context.config.compiler_timeout_sec,
                                        remarks_output_file=remarks_file,
                                        preview_features=bytecode_result.preview_features,
+                                       debug_info=debug_info,
                                        linker_inputs=tuple(
                                            path for path, _ in bytecode_result.linker_inputs))
         except TileCompilerError as e:
@@ -737,16 +740,10 @@ def compile_tile(ann_func: AnnotatedFunction | FunctionType,
     return ret
 
 
-def _tileiras_effective_opt_and_device_debug(
-    compiler_options: CompilerOptions, sm_arch: str
-) -> tuple[int, bool]:
-    """
-    When EXPERIMENTAL_CUDA_TILE_DEBUG_BUILD is set, tileiras must use -O0 and
-    --device-debug; the disk cache key must match (see cache_key).
-    """
-    if EXPERIMENTAL_CUDA_TILE_DEBUG_BUILD:
-        return 0, True
-    return compiler_options.opt_level_for_target(sm_arch), False
+def _tileiras_opt_level(compiler_options: CompilerOptions, sm_arch: str,
+                        debug_info: _DebugInfo) -> int:
+    # tileiras requires -O0 to emit full device debug information.
+    return 0 if debug_info == "full" else compiler_options.opt_level_for_target(sm_arch)
 
 
 def is_windows() -> bool:
@@ -1073,12 +1070,11 @@ def compile_cubin(
         timeout_sec: Optional[float],
         remarks_output_file: str | os.PathLike | None = None,
         preview_features: Sequence[str] = (),
-        linker_inputs: Sequence[Path] = ()) -> Path:
+        linker_inputs: Sequence[Path] = (),
+        debug_info: _DebugInfo = _DEFAULT_DEVICE_DEBUG_INFO) -> Path:
     binary = _find_compiler_bin()
     fname_cubin = Path(fname_bytecode).with_suffix(".cubin")
-    effective_opt, use_device_debug = _tileiras_effective_opt_and_device_debug(
-        compiler_options, sm_arch
-    )
+    effective_opt = _tileiras_opt_level(compiler_options, sm_arch, debug_info)
 
     args = [str(fname_bytecode), "-o", str(fname_cubin)]
 
@@ -1091,9 +1087,9 @@ def compile_cubin(
         flags.append(f"--preview={feature}")
     for path in linker_inputs:
         flags.extend(["-l", str(path)])
-    if use_device_debug:
+    if debug_info == "full":
         flags.append("--device-debug")
-    else:
+    elif debug_info == "line":
         flags.append("--lineinfo")
     if remarks_output_file is not None:
         flags.extend([

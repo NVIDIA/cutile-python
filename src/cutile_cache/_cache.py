@@ -120,7 +120,8 @@ class MetadataV1:
 def cache_key(compiler_version: str, sm_arch: str, opt_level: int,
               bytecode: bytes, device_debug: bool = False,
               preview_features: tuple[str, ...] = (),
-              linker_inputs: tuple[tuple[str, str], ...] = ()) -> str:
+              linker_inputs: tuple[tuple[str, str], ...] = (),
+              lineinfo: bool = True) -> str:
 
     def encode_uint(x: int):
         return int.to_bytes(x, 4, byteorder='big', signed=False)
@@ -134,7 +135,9 @@ def cache_key(compiler_version: str, sm_arch: str, opt_level: int,
     h.update(version)
     h.update(encode_uint(len(arch)))
     h.update(arch)
-    h.update(encode_uint(opt_level | (int(device_debug) << 8)))
+    # Existing cache entries include line info, so encode the disabled state.
+    h.update(encode_uint(opt_level | (int(device_debug) << 8)
+                         | (int(not lineinfo) << 9)))
     h.update(encode_uint(len(bytecode)))
     h.update(bytecode)
     h.update(encode_uint(len(preview_features)))

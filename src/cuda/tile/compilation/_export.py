@@ -16,7 +16,8 @@ def export_kernel(kernel: kernel,
                   *,
                   gpu_code: str | None = None,
                   output_format: Literal["cubin", "tileir_bytecode"],
-                  bytecode_version: str | None = None):
+                  bytecode_version: str | None = None,
+                  debug_info: Literal["full", "line", "none"] = "line"):
     """
     Compile and export a kernel.
 
@@ -41,9 +42,20 @@ def export_kernel(kernel: kernel,
             Set to `None` to automatically detect the latest TileIR bytecode version supported
             by the compiler (default). Otherwise, it must be a string of the form "major.minor"
             that specifies the version of the TileIR bytecode to use (e.g., "13.1").
+        debug_info (str):
+            Controls source-level debug information. For cubins, `"line"` (default) emits
+            line tables, `"full"` emits device debug information and compiles at optimization
+            level 0, and `"none"` omits debug information. For TileIR bytecode, both `"line"`
+            and `"full"` retain source locations and debug scopes so a downstream compiler can
+            emit either kind of debug information. `"none"` omits that metadata.
     """
 
     from cuda.tile._compile import compile_tile, parse_bytecode_version
+
+    if debug_info not in ("full", "line", "none"):
+        raise ValueError(
+            f"Unknown debug_info value {debug_info!r}. Expected 'full', 'line', or 'none'."
+        )
 
     if bytecode_version is not None:
         bytecode_version = parse_bytecode_version(bytecode_version)
@@ -65,7 +77,8 @@ def export_kernel(kernel: kernel,
                        compiler_options=kernel._compiler_options,
                        return_bytecode=return_bytecode,
                        return_cubin=return_cubin,
-                       bytecode_version=bytecode_version)
+                       bytecode_version=bytecode_version,
+                       debug_info=debug_info)
 
     with _open(output_file, "wb") as f:
         if return_bytecode:
