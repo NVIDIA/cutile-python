@@ -495,25 +495,25 @@ def _kernel(
                         matrix_start_address=sfa_stage,
                         leading_dimension_byte_offset=16,
                         stride_dimension_byte_offset=128,
-                        swizzle_mode=cl.SwizzleMode.SWIZZLE_NONE,
+                        swizzle_span=cl.SwizzleSpan.SWIZZLE_NONE,
                     ).encode()
                     sfb_desc = cl.Tcgen05SharedMemoryDescriptor(
                         matrix_start_address=sfb_stage,
                         leading_dimension_byte_offset=16,
                         stride_dimension_byte_offset=128,
-                        swizzle_mode=cl.SwizzleMode.SWIZZLE_NONE,
+                        swizzle_span=cl.SwizzleSpan.SWIZZLE_NONE,
                     ).encode()
                     a_desc = cl.Tcgen05SharedMemoryDescriptor(
                         matrix_start_address=a_stage,
                         leading_dimension_byte_offset=16,
                         stride_dimension_byte_offset=8 * 128,
-                        swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+                        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                     ).encode()
                     b_desc = cl.Tcgen05SharedMemoryDescriptor(
                         matrix_start_address=b_stage,
                         leading_dimension_byte_offset=16,
                         stride_dimension_byte_offset=8 * 128,
-                        swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+                        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                     ).encode()
 
                     if scale_bulk_copy:
@@ -908,17 +908,17 @@ def run(
 
     cuda_stream = torch.cuda.current_stream() if stream is None else stream
     a_tmap = cl.tensor_map_tiled(
-        a, (PACKED_BLOCK_K, CTA_M, 1), swizzle=cl.SwizzleMode.SWIZZLE_128B
+        a, (PACKED_BLOCK_K, CTA_M, 1), swizzle_span=cl.SwizzleSpan.SWIZZLE_128B
     )
     b_tmap = cl.tensor_map_tiled(
-        b, (PACKED_BLOCK_K, CTA_N, 1), swizzle=cl.SwizzleMode.SWIZZLE_128B
+        b, (PACKED_BLOCK_K, CTA_N, 1), swizzle_span=cl.SwizzleSpan.SWIZZLE_128B
     )
     sfa_tmap = cl.tensor_map_tiled(sfa, (256, 4, 1, 1))
     sfb_tmap = cl.tensor_map_tiled(sfb, (256, 4, 1, 1))
     output = (
         cl.tensor_map_tiled(
             c, (FP4_SMEM_BYTES_PER_ROW, WARP_SIZE, 1),
-            swizzle=cl.SwizzleMode.SWIZZLE_128B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
         )
         if out_dtype == "fp4" else c
     )

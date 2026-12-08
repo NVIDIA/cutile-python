@@ -167,13 +167,13 @@ def _kernel(c, bias, a_tmap, b_tmap, k: cl.Constant[int], has_bias: cl.Constant[
                     matrix_start_address=a_smem_ptr,
                     leading_dimension_byte_offset=16,
                     stride_dimension_byte_offset=8 * 128,
-                    swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+                    swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                 ).encode()
                 b_desc = cl.Tcgen05SharedMemoryDescriptor(
                     matrix_start_address=b_smem_ptr,
                     leading_dimension_byte_offset=16,
                     stride_dimension_byte_offset=8 * 128,
-                    swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+                    swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                 ).encode()
 
                 for kk in cl.static_iter(range(BLOCK_K // MMA_K)):
@@ -309,10 +309,10 @@ def run(tensors: dict[str, torch.Tensor], stream=None) -> None:
     cuda_stream = torch.cuda.current_stream() if stream is None else stream
     # A/B are row-major (rows, K); order=cl.AxisOrder.REVERSE maps coordinates to (K, rows).
     a_tmap = cl.tensor_map_tiled(
-        a, (BLOCK_K, CTA_M), order=cl.AxisOrder.REVERSE, swizzle=cl.SwizzleMode.SWIZZLE_128B
+        a, (BLOCK_K, CTA_M), order=cl.AxisOrder.REVERSE, swizzle_span=cl.SwizzleSpan.SWIZZLE_128B
     )
     b_tmap = cl.tensor_map_tiled(
-        b, (BLOCK_K, CTA_N), order=cl.AxisOrder.REVERSE, swizzle=cl.SwizzleMode.SWIZZLE_128B
+        b, (BLOCK_K, CTA_N), order=cl.AxisOrder.REVERSE, swizzle_span=cl.SwizzleSpan.SWIZZLE_128B
     )
     cl.launch(
         cuda_stream,

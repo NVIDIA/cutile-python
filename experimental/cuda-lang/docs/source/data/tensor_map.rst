@@ -28,3 +28,42 @@ that can be stored into another descriptor pointer. For example::
     if cl.thread_index(0) == 0:
         shared_ptr[0] = tmap_ptr.load()
     cl.barrier_sync_block_aligned()
+
+
+Swizzle Span and Atomicity
+--------------------------
+
+:func:`tensor_map_tiled` accepts two separate layout choices:
+
+* ``swizzle_span`` (:class:`SwizzleSpan`) selects the span of the shared-memory
+  swizzle pattern. It defaults to ``SWIZZLE_NONE``.
+* ``swizzle_atomicity`` (:class:`SwizzleAtomicity`) selects the granularity of
+  that pattern. It defaults to ``SWIZZLE_ATOMICITY_16B``.
+
+Both arguments must be compile-time constants in a :func:`host_entry`. The
+following combinations are accepted; target, alignment, and copy-direction
+requirements still apply:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Swizzle span
+     - Swizzle atomicity
+   * - ``SWIZZLE_NONE``
+     - ``SWIZZLE_ATOMICITY_16B`` (default; no swizzling)
+   * - ``SWIZZLE_32B`` or ``SWIZZLE_64B``
+     - ``SWIZZLE_ATOMICITY_16B``
+   * - ``SWIZZLE_128B``
+     - ``SWIZZLE_ATOMICITY_16B``, ``SWIZZLE_ATOMICITY_32B``,
+       ``SWIZZLE_ATOMICITY_32B_FLIP_8B``, or ``SWIZZLE_ATOMICITY_64B``
+
+:func:`tensor_map_replace` can update ``swizzle_span`` and
+``swizzle_atomicity`` independently in writable descriptor storage. An omitted
+argument leaves its field unchanged; the caller must ensure that the resulting
+pair is compatible.
+
+When MMA consumes the copied data, its :class:`Tcgen05SharedMemoryDescriptor`
+must describe the same span and atomicity as the tensor map. The MMA descriptor
+supports fewer combinations: 16B atomicity for every span, and 32B atomicity
+with a 128B span. Its layout and element-type requirements must also be met;
+see :class:`Tcgen05SharedMemoryDescriptor`.

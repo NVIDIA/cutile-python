@@ -4,7 +4,7 @@
 from cuda.tile import _cext
 from cuda.lang._enums import (
     AxisOrder,
-    SwizzleMode,
+    SwizzleSpan,
     SwizzleAtomicity,
     TensorMapInterleave,
     TensorMapFloatOOBFill,
@@ -68,7 +68,7 @@ def tensor_map_replace(
             fill_mode: TensorMapFloatOOBFill | None = None,
             element_type: TensorMapDataType | None = None,
             swizzle_atomicity: SwizzleAtomicity | None = None,
-            swizzle_mode: SwizzleMode | None = None,
+            swizzle_span: SwizzleSpan | None = None,
             rank: int | None = None,
             global_dim: tuple[int, int] | tuple[tuple[int, int], ...] | None = None,
             global_stride: tuple[int, int] | tuple[tuple[int, int], ...] | None = None,
@@ -122,13 +122,13 @@ def tensor_map_replace(
             tensor.
         swizzle_atomicity (const SwizzleAtomicity): Atomicity within the
             shared-memory swizzle pattern. Must be compatible with
-            ``swizzle_mode``. Unavailable on SM90a, see the PTX reference for
+            ``swizzle_span``. Unavailable on SM90a, see the PTX reference for
             supported targets.
-        swizzle_mode (const SwizzleMode): Shared-memory swizzle mode. Accepts
+        swizzle_span (const SwizzleSpan): Shared-memory swizzle span. Accepts
             ``SWIZZLE_NONE``, ``SWIZZLE_32B``, ``SWIZZLE_64B``, or
             ``SWIZZLE_128B``. Select atomicity separately with
             ``swizzle_atomicity``. Other descriptor fields must remain
-            compatible with the selected mode.
+            compatible with the selected span.
         rank: Desired tensor rank, from 1 to 5, passed as a 32-bit integer
             operand. This function converts it to PTX's zero-based rank
             encoding. Dimension and stride fields must be valid for the
@@ -191,7 +191,8 @@ def tensor_map_tiled(array,
                      *,
                      order: tuple[int, ...] | AxisOrder = AxisOrder.KEEP,
                      interleave: TensorMapInterleave = TensorMapInterleave.NONE,
-                     swizzle: SwizzleMode = SwizzleMode.SWIZZLE_NONE,
+                     swizzle_span: SwizzleSpan = SwizzleSpan.SWIZZLE_NONE,
+                     swizzle_atomicity: SwizzleAtomicity = SwizzleAtomicity.SWIZZLE_ATOMICITY_16B,
                      l2_promotion: TensorMapL2Promotion =
                      TensorMapL2Promotion.NONE,
                      oob_fill: TensorMapFloatOOBFill =
@@ -200,8 +201,8 @@ def tensor_map_tiled(array,
 
     Call this function from Python or a :func:`host_entry`, then pass the
     resulting :class:`TensorMap` to a kernel through :func:`launch`. The
-    ``order``, ``interleave``, ``swizzle``, ``l2_promotion``, and ``oob_fill``
-    arguments must be compile-time constants.
+    ``order``, ``interleave``, ``swizzle_span``, ``swizzle_atomicity``,
+    ``l2_promotion``, and ``oob_fill`` arguments must be compile-time constants.
 
     Args:
         array: Global array supplying the element type, base address, shape,
@@ -219,7 +220,9 @@ def tensor_map_tiled(array,
             ``AxisOrder.REVERSE`` reverses that order. An explicit permutation such as
             ``(1, 0, 2)`` may also be used.
         interleave (TensorMapInterleave): Global-memory interleave mode.
-        swizzle (SwizzleMode): Shared-memory swizzle mode.
+        swizzle_span (SwizzleSpan): Shared-memory swizzle span.
+        swizzle_atomicity (SwizzleAtomicity): Atomicity within the shared-memory
+            swizzle pattern. Defaults to 16B; other atomicities require a 128B span.
         l2_promotion (TensorMapL2Promotion): L2-promotion size encoded in the
             descriptor.
         oob_fill (TensorMapFloatOOBFill): Floating-point out-of-bounds fill
@@ -267,9 +270,9 @@ def tensor_map_tiled(array,
         outermost-to-innermost shared-memory nesting ``[D2][D1][D0]``.
         Swizzling changes physical shared-memory addresses, not logical tile
         coordinates or global-memory addresses. With noninterleaved data and a
-        32-, 64-, or 128-byte swizzle, the first tile extent times the element
-        size must not exceed the swizzle width. The shared-memory destination
-        must also meet the alignment requirement of the selected mode.
+        32-, 64-, or 128-byte swizzle span, the first tile extent times the element
+        size must not exceed the swizzle span. The shared-memory destination
+        must also meet the alignment requirements of the selected span and atomicity.
 
         Interleaved maps require rank at least three. The 32-byte interleave
         mode requires a 32-byte aligned base address and byte strides, and
@@ -299,9 +302,13 @@ def tensor_map_tiled(array,
         raise TypeError(
             f"interleave must be a TensorMapInterleave, got {type(interleave).__name__}"
         )
-    if not isinstance(swizzle, SwizzleMode):
+    if not isinstance(swizzle_span, SwizzleSpan):
         raise TypeError(
-            f"swizzle must be a SwizzleMode, got {type(swizzle).__name__}"
+            f"swizzle_span must be a SwizzleSpan, got {type(swizzle_span).__name__}"
+        )
+    if not isinstance(swizzle_atomicity, SwizzleAtomicity):
+        raise TypeError(
+            f"swizzle_atomicity must be a SwizzleAtomicity, got {type(swizzle_atomicity).__name__}"
         )
     if not isinstance(l2_promotion, TensorMapL2Promotion):
         raise TypeError(
@@ -321,7 +328,8 @@ def tensor_map_tiled(array,
             tile_shape,
             order,
             interleave.value,
-            swizzle.value,
+            swizzle_span.value,
+            swizzle_atomicity.value,
             l2_promotion.value,
             oob_fill.value,
             )

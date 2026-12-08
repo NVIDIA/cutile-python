@@ -229,11 +229,11 @@ def build_fmha_task_manager(
     )
 
 
-def _swizzle_mode(cfg):
+def _swizzle_span(cfg):
     return {
-        128: cl.SwizzleMode.SWIZZLE_128B,
-        64: cl.SwizzleMode.SWIZZLE_64B,
-        32: cl.SwizzleMode.SWIZZLE_32B,
+        128: cl.SwizzleSpan.SWIZZLE_128B,
+        64: cl.SwizzleSpan.SWIZZLE_64B,
+        32: cl.SwizzleSpan.SWIZZLE_32B,
     }[cfg.swizzle_chunk_bytes]
 
 
@@ -296,10 +296,10 @@ def make_kv_tensor_maps(k_view, v_view, cfg: FmhaConfig):
         1,
         1,
     )
-    swizzle = _swizzle_mode(cfg)
+    swizzle_span = _swizzle_span(cfg)
     return (
-        cl.tensor_map_tiled(k_view, tile_shape, swizzle=swizzle),
-        cl.tensor_map_tiled(v_view, tile_shape, swizzle=swizzle),
+        cl.tensor_map_tiled(k_view, tile_shape, swizzle_span=swizzle_span),
+        cl.tensor_map_tiled(v_view, tile_shape, swizzle_span=swizzle_span),
     )
 
 

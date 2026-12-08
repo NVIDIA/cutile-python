@@ -383,13 +383,13 @@ def _kernel(
             matrix_start_address=a_smem_base,
             leading_dimension_byte_offset=16,
             stride_dimension_byte_offset=1024,
-            swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
         ).encode()
         b_descriptor_base = cl.Tcgen05SharedMemoryDescriptor(
             matrix_start_address=b_smem_base,
             leading_dimension_byte_offset=16,
             stride_dimension_byte_offset=1024,
-            swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
         ).encode()
         a_stage_offset = num_bytes_a >> 4
         b_stage_offset = num_bytes_b >> 4
@@ -792,16 +792,16 @@ def run(
     b_bytes = b.view(torch.uint8)
     c_bytes = c.view(torch.uint8)
     a_tmap = cl.tensor_map_tiled(
-        a_bytes, (TILE_K, tile_m, 1), swizzle=cl.SwizzleMode.SWIZZLE_128B
+        a_bytes, (TILE_K, tile_m, 1), swizzle_span=cl.SwizzleSpan.SWIZZLE_128B
     )
     b_tmap = cl.tensor_map_tiled(
-        b_bytes, (TILE_K, tile_n, 1), swizzle=cl.SwizzleMode.SWIZZLE_128B
+        b_bytes, (TILE_K, tile_n, 1), swizzle_span=cl.SwizzleSpan.SWIZZLE_128B
     )
     c_swizzle = (
-        cl.SwizzleMode.SWIZZLE_128B if tile_m == 128 else cl.SwizzleMode.SWIZZLE_64B
+        cl.SwizzleSpan.SWIZZLE_128B if tile_m == 128 else cl.SwizzleSpan.SWIZZLE_64B
     )
     c_tmap = cl.tensor_map_tiled(
-        c_bytes, (tile_m, min(32, tile_n), 1), swizzle=c_swizzle
+        c_bytes, (tile_m, min(32, tile_n), 1), swizzle_span=c_swizzle
     )
     cl.launch(
         cuda_stream,

@@ -35,7 +35,7 @@ def _build_mma_desc(smem_buf, stage_idx, stage_bytes):
             matrix_start_address=stage_base,
             leading_dimension_byte_offset=stage_bytes,
             stride_dimension_byte_offset=1024,
-            swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
         ).encode()
     )
     return desc_mma_base, stage_base

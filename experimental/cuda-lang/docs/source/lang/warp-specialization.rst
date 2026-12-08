@@ -89,7 +89,7 @@ runs independently.
            matrix_start_address=pointer,
            leading_dimension_byte_offset=16,
            stride_dimension_byte_offset=512,
-           swizzle_mode=cl.SwizzleMode.SWIZZLE_64B,
+           swizzle_span=cl.SwizzleSpan.SWIZZLE_64B,
        ).encode()
 
 
@@ -194,11 +194,11 @@ runs independently.
    c = torch.empty((M, N), dtype=torch.float32, device="cuda:0")
    a_map = cl.tensor_map_tiled(
        a, (BLOCK_K, M), order=cl.AxisOrder.REVERSE,
-       swizzle=cl.SwizzleMode.SWIZZLE_64B,
+       swizzle_span=cl.SwizzleSpan.SWIZZLE_64B,
    )
    b_map = cl.tensor_map_tiled(
        b, (BLOCK_K, N), order=cl.AxisOrder.REVERSE,
-       swizzle=cl.SwizzleMode.SWIZZLE_64B,
+       swizzle_span=cl.SwizzleSpan.SWIZZLE_64B,
    )
    stream = torch.cuda.current_stream()
    cl.launch(stream, (1,), (THREADS,), gemm, (a_map, b_map, c))

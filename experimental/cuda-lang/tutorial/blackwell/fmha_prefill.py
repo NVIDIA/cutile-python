@@ -185,18 +185,18 @@ def _accumulate_p_window_sum(
     return block_sums
 
 
-def _qk_descriptor(pointer, head_dim, element_bits, tma_slices, swizzle):
+def _qk_descriptor(pointer, head_dim, element_bits, tma_slices, swizzle_span):
     """SM100 descriptor for one 128-row Q/K tile."""
     return cl.Tcgen05SharedMemoryDescriptor(
         matrix_start_address=pointer,
         leading_dimension_byte_offset=0,
         stride_dimension_byte_offset=head_dim * element_bits // tma_slices,
-        swizzle_mode=swizzle,
+        swizzle_span=swizzle_span,
     ).encode()
 
 
 def _pv_descriptor(
-    pointer, head_dim, element_bits, tma_slices, swizzle, tile_bytes
+    pointer, head_dim, element_bits, tma_slices, swizzle_span, tile_bytes
 ):
     """SM100 descriptor for V as the B-major operand of P*V."""
     leading_offset = 0
@@ -206,7 +206,7 @@ def _pv_descriptor(
         matrix_start_address=pointer,
         leading_dimension_byte_offset=leading_offset,
         stride_dimension_byte_offset=head_dim * element_bits // tma_slices,
-        swizzle_mode=swizzle,
+        swizzle_span=swizzle_span,
     ).encode()
 
 
@@ -680,7 +680,7 @@ def _fmha_prefill_kernel(
     k_step = 16
     input_tma_slices = 1
     input_tma_granularity = head_dim
-    input_swizzle = cl.SwizzleMode.SWIZZLE_128B
+    input_swizzle = cl.SwizzleSpan.SWIZZLE_128B
     mma_kind = cl.Tcgen05MMAKind.F16
     if cl.ensure_constant(input_kind == ELEMENT_BF16):
         input_dtype = cl.bfloat16
@@ -693,11 +693,11 @@ def _fmha_prefill_kernel(
         input_tma_slices = 2
         input_tma_granularity = 64
     if cl.ensure_constant(input_bits == 16 and head_dim == 32):
-        input_swizzle = cl.SwizzleMode.SWIZZLE_64B
+        input_swizzle = cl.SwizzleSpan.SWIZZLE_64B
     if cl.ensure_constant(input_bits == 8 and head_dim == 32):
-        input_swizzle = cl.SwizzleMode.SWIZZLE_32B
+        input_swizzle = cl.SwizzleSpan.SWIZZLE_32B
     if cl.ensure_constant(input_bits == 8 and head_dim == 64):
-        input_swizzle = cl.SwizzleMode.SWIZZLE_64B
+        input_swizzle = cl.SwizzleSpan.SWIZZLE_64B
 
     output_dtype = cl.float16
     output_bits = 16
@@ -2994,9 +2994,9 @@ def launch(
     input_granularity = min(config.head_dim, 128 // input_element_bytes)
     output_granularity = min(config.head_dim, 128 // output_element_bytes)
     swizzles = {
-        32: cl.SwizzleMode.SWIZZLE_32B,
-        64: cl.SwizzleMode.SWIZZLE_64B,
-        128: cl.SwizzleMode.SWIZZLE_128B,
+        32: cl.SwizzleSpan.SWIZZLE_32B,
+        64: cl.SwizzleSpan.SWIZZLE_64B,
+        128: cl.SwizzleSpan.SWIZZLE_128B,
     }
     input_span = input_granularity * input_element_bytes
     output_span = output_granularity * output_element_bytes
@@ -3009,19 +3009,19 @@ def launch(
     order = tuple(range(3 if config.variable_length else 4))
     q_tmap = cl.tensor_map_tiled(
         q_view, (input_granularity, 1, MMA_M) + trailing,
-        order=order, swizzle=swizzles[input_span], l2_promotion=input_l2,
+        order=order, swizzle_span=swizzles[input_span], l2_promotion=input_l2,
     )
     k_tmap = cl.tensor_map_tiled(
         k_view, (input_granularity, 1, MMA_N) + trailing,
-        order=order, swizzle=swizzles[input_span], l2_promotion=input_l2,
+        order=order, swizzle_span=swizzles[input_span], l2_promotion=input_l2,
     )
     v_tmap = cl.tensor_map_tiled(
         v_view, (input_granularity, 1, MMA_N) + trailing,
-        order=order, swizzle=swizzles[input_span], l2_promotion=input_l2,
+        order=order, swizzle_span=swizzles[input_span], l2_promotion=input_l2,
     )
     o_tmap = cl.tensor_map_tiled(
         o_view, (output_granularity, 1, MMA_M) + trailing,
-        order=order, swizzle=swizzles[output_span],
+        order=order, swizzle_span=swizzles[output_span],
         l2_promotion=cl.TensorMapL2Promotion.NONE,
     )
     cl.launch(

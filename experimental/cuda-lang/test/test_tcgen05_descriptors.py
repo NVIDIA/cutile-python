@@ -76,7 +76,7 @@ def encode_tcgen05_shared_memory_descriptor():
         leading_dimension_mode=(
             cl.Tcgen05SharedMemoryDescriptor.LeadingDimensionMode.ByteAddressAbsolute
         ),
-        swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
     ).encode()
 
 
@@ -186,17 +186,17 @@ def test_tcgen05_rejects_unsupported_dtype():
 
 
 @pytest.mark.parametrize(
-    "swizzle_mode,expected_encoding",
+    "swizzle_span,swizzle_atomicity,expected_encoding",
     (
-        (cl.SwizzleMode.SWIZZLE_NONE, 0),
-        (cl.SwizzleMode.SWIZZLE_128B_ATOM_32B, 1),
-        (cl.SwizzleMode.SWIZZLE_128B, 2),
-        (cl.SwizzleMode.SWIZZLE_64B, 4),
-        (cl.SwizzleMode.SWIZZLE_32B, 6),
+        (cl.SwizzleSpan.SWIZZLE_NONE, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B, 0),
+        (cl.SwizzleSpan.SWIZZLE_128B, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_32B, 1),
+        (cl.SwizzleSpan.SWIZZLE_128B, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B, 2),
+        (cl.SwizzleSpan.SWIZZLE_64B, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B, 4),
+        (cl.SwizzleSpan.SWIZZLE_32B, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B, 6),
     ),
 )
 def test_tcgen05_shared_memory_descriptor_swizzle_encoding(
-    swizzle_mode, expected_encoding
+    swizzle_span, swizzle_atomicity, expected_encoding
 ):
     @cl.kernel
     def kernel(out):
@@ -204,7 +204,8 @@ def test_tcgen05_shared_memory_descriptor_swizzle_encoding(
             matrix_start_address=0,
             leading_dimension_byte_offset=0,
             stride_dimension_byte_offset=0,
-            swizzle_mode=swizzle_mode,
+            swizzle_span=swizzle_span,
+            swizzle_atomicity=swizzle_atomicity,
         )
         out[0] = descriptor.encode() >> 61
 

@@ -62,45 +62,53 @@ def test_axis_order_matches_explicit_permutation(order):
     )
 
 
-_BLACKWELL_SWIZZLES = {
-    cl.SwizzleMode.SWIZZLE_128B_ATOM_32B,
-    cl.SwizzleMode.SWIZZLE_128B_ATOM_32B_FLIP_8B,
-    cl.SwizzleMode.SWIZZLE_128B_ATOM_64B,
-}
-
-
 @pytest.mark.parametrize(
     "swizzle",
     [
-        pytest.param(swizzle, marks=require_blackwell_or_newer())
-        if swizzle in _BLACKWELL_SWIZZLES else swizzle
-        for swizzle in cl.SwizzleMode
+        (cl.SwizzleSpan.SWIZZLE_NONE, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B),
+        (cl.SwizzleSpan.SWIZZLE_32B, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B),
+        (cl.SwizzleSpan.SWIZZLE_64B, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B),
+        (cl.SwizzleSpan.SWIZZLE_128B, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B),
+        pytest.param(
+            (cl.SwizzleSpan.SWIZZLE_128B, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_32B),
+            marks=require_blackwell_or_newer()
+        ),
+        pytest.param(
+            (cl.SwizzleSpan.SWIZZLE_128B, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_32B_FLIP_8B),
+            marks=require_blackwell_or_newer()
+        ),
+        pytest.param(
+            (cl.SwizzleSpan.SWIZZLE_128B, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_64B),
+            marks=require_blackwell_or_newer()
+        ),
     ],
 )
 @pytest.mark.parametrize("l2_promotion", tuple(cl.TensorMapL2Promotion))
 @pytest.mark.parametrize("oob_fill", tuple(cl.TensorMapFloatOOBFill))
 def test_options(swizzle, l2_promotion, oob_fill):
+    swizzle_span, swizzle_atomicity = swizzle
     source = torch.empty((8, 32), dtype=torch.float32, device="cuda")
     tensor_map = cl.tensor_map_tiled(source, (4, 4), order=cl.AxisOrder.REVERSE,
-                                     swizzle=swizzle,
+                                     swizzle_span=swizzle_span,
+                                     swizzle_atomicity=swizzle_atomicity,
                                      l2_promotion=l2_promotion,
                                      oob_fill=oob_fill,)
     assert tensor_map.dtype is cl.tensor_map_descriptor
 
 
 @pytest.mark.parametrize(
-    ("interleave", "swizzle", "tile_shape"),
+    ("interleave", "swizzle_span", "tile_shape"),
     (
-        (cl.TensorMapInterleave.INTERLEAVE_16B, cl.SwizzleMode.SWIZZLE_NONE,
+        (cl.TensorMapInterleave.INTERLEAVE_16B, cl.SwizzleSpan.SWIZZLE_NONE,
          (4, 4, 2)),
-        (cl.TensorMapInterleave.INTERLEAVE_16B, cl.SwizzleMode.SWIZZLE_NONE,
+        (cl.TensorMapInterleave.INTERLEAVE_16B, cl.SwizzleSpan.SWIZZLE_NONE,
          (8, 4, 2)),
-        (cl.TensorMapInterleave.INTERLEAVE_32B, cl.SwizzleMode.SWIZZLE_32B,
+        (cl.TensorMapInterleave.INTERLEAVE_32B, cl.SwizzleSpan.SWIZZLE_32B,
          (16, 4, 2)),
     ),
 )
 @require_blackwell_or_newer()
-def test_interleaved_tensor_map_eager_and_compiled(interleave, swizzle, tile_shape):
+def test_interleaved_tensor_map_eager_and_compiled(interleave, swizzle_span, tile_shape):
     @cl.kernel
     def copy_descriptor(descriptor, output):
         shared = cl.shared_array(1, cl.tensor_map_descriptor, alignment=128).pointer()
@@ -114,20 +122,23 @@ def test_interleaved_tensor_map_eager_and_compiled(interleave, swizzle, tile_sha
     @cl.host_entry
     def launcher(stream, source, output):
         descriptor = cl.tensor_map_tiled(
-            source, tile_shape, order=cl.AxisOrder.REVERSE, interleave=interleave, swizzle=swizzle,
+            source, tile_shape, order=cl.AxisOrder.REVERSE, interleave=interleave,
+            swizzle_span=swizzle_span,
         )
         cl.launch(stream, (1,), (128,), copy_descriptor, (descriptor, output))
 
     source = torch.empty((4, 4, 32), dtype=torch.float16, device="cuda")
     eager = cl.tensor_map_tiled(
-        source, tile_shape, order=cl.AxisOrder.REVERSE, interleave=interleave, swizzle=swizzle,
+        source, tile_shape, order=cl.AxisOrder.REVERSE, interleave=interleave,
+        swizzle_span=swizzle_span,
     )
     if tile_shape[0] * source.element_size() < 16:
         with pytest.raises(ValueError, match="multiple of 128 bits"):
-            cl.tensor_map_tiled(source, tile_shape, order=cl.AxisOrder.REVERSE, swizzle=swizzle)
+            cl.tensor_map_tiled(source, tile_shape, order=cl.AxisOrder.REVERSE,
+                                swizzle_span=swizzle_span)
     else:
         noninterleaved = cl.tensor_map_tiled(
-            source, tile_shape, order=cl.AxisOrder.REVERSE, swizzle=swizzle,
+            source, tile_shape, order=cl.AxisOrder.REVERSE, swizzle_span=swizzle_span,
         )
         assert bytes(eager) != bytes(noninterleaved)
     output = torch.empty(128, dtype=torch.uint8, device="cuda")
@@ -137,20 +148,20 @@ def test_interleaved_tensor_map_eager_and_compiled(interleave, swizzle, tile_sha
 
 @pytest.mark.parametrize("mode", ["eager", "compiled"])
 @pytest.mark.parametrize(
-    ("source_kind", "interleave", "swizzle", "match"),
+    ("source_kind", "interleave", "swizzle_span", "match"),
     (
         ("rank_two", cl.TensorMapInterleave.INTERLEAVE_16B,
-         cl.SwizzleMode.SWIZZLE_NONE, "interleaved tensor maps require rank >= 3"),
+         cl.SwizzleSpan.SWIZZLE_NONE, "interleaved tensor maps require rank >= 3"),
         ("aligned", cl.TensorMapInterleave.INTERLEAVE_32B,
-         cl.SwizzleMode.SWIZZLE_NONE, "32-byte interleave requires SWIZZLE_32B"),
+         cl.SwizzleSpan.SWIZZLE_NONE, "32-byte interleave requires SWIZZLE_32B"),
         ("misaligned_base", cl.TensorMapInterleave.INTERLEAVE_32B,
-         cl.SwizzleMode.SWIZZLE_32B, "global address must be aligned to 32 bytes"),
+         cl.SwizzleSpan.SWIZZLE_32B, "global address must be aligned to 32 bytes"),
         ("misaligned_stride", cl.TensorMapInterleave.INTERLEAVE_32B,
-         cl.SwizzleMode.SWIZZLE_32B, "strides to be a multiple of 32"),
+         cl.SwizzleSpan.SWIZZLE_32B, "strides to be a multiple of 32"),
     ),
 )
 def test_interleaved_tensor_map_rejects_invalid_layout(
-    mode, source_kind, interleave, swizzle, match,
+    mode, source_kind, interleave, swizzle_span, match,
 ):
     @cl.kernel
     def prefetch(descriptor):
@@ -159,7 +170,8 @@ def test_interleaved_tensor_map_rejects_invalid_layout(
     @cl.host_entry
     def launcher(stream, source):
         descriptor = cl.tensor_map_tiled(
-            source, tile_shape, order=cl.AxisOrder.REVERSE, interleave=interleave, swizzle=swizzle,
+            source, tile_shape, order=cl.AxisOrder.REVERSE, interleave=interleave,
+            swizzle_span=swizzle_span,
         )
         cl.launch(stream, (1,), (1,), prefetch, (descriptor,))
 
@@ -179,7 +191,7 @@ def test_interleaved_tensor_map_rejects_invalid_layout(
         if mode == "eager":
             cl.tensor_map_tiled(
                 source, tile_shape, order=cl.AxisOrder.REVERSE,
-                interleave=interleave, swizzle=swizzle,
+                interleave=interleave, swizzle_span=swizzle_span,
             )
         else:
             launcher(torch.cuda.current_stream(), source)
@@ -224,7 +236,7 @@ def test_tensor_map_passed_to_kernel(host_mode):
             array,
             (8, 4),
             order=cl.AxisOrder.REVERSE,
-            swizzle=cl.SwizzleMode.SWIZZLE_32B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_32B,
             l2_promotion=cl.TensorMapL2Promotion.L2_128B,
             oob_fill=cl.TensorMapFloatOOBFill.NAN_REQUEST_ZERO_FMA,
         )
@@ -347,29 +359,36 @@ def test_tensor_map_tiled_invalid_tile_shape(source_shape, tile_shape, match):
 @pytest.mark.parametrize(
     ("swizzle", "dtype", "tile_width"),
     (
-        pytest.param(cl.SwizzleMode.SWIZZLE_32B, torch.float32, 12, id="32b-float32"),
-        pytest.param(cl.SwizzleMode.SWIZZLE_64B, torch.float16, 40, id="64b-float16"),
-        pytest.param(cl.SwizzleMode.SWIZZLE_128B, torch.float32, 36, id="128b"),
+        pytest.param((cl.SwizzleSpan.SWIZZLE_32B, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B),
+                     torch.float32, 12, id="32b-float32"),
+        pytest.param((cl.SwizzleSpan.SWIZZLE_64B, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B),
+                     torch.float16, 40, id="64b-float16"),
+        pytest.param((cl.SwizzleSpan.SWIZZLE_128B, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B),
+                     torch.float32, 36, id="128b"),
         pytest.param(
-            cl.SwizzleMode.SWIZZLE_128B_ATOM_32B, torch.float32, 36,
-            id="128b-atom-32b",
+            (cl.SwizzleSpan.SWIZZLE_128B, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_32B),
+            torch.float32, 36, id="128b-atom-32b",
         ),
         pytest.param(
-            cl.SwizzleMode.SWIZZLE_128B_ATOM_32B_FLIP_8B, torch.float32, 36,
-            id="128b-atom-32b-flip-8b",
+            (cl.SwizzleSpan.SWIZZLE_128B, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_32B_FLIP_8B),
+            torch.float32, 36, id="128b-atom-32b-flip-8b",
         ),
         pytest.param(
-            cl.SwizzleMode.SWIZZLE_128B_ATOM_64B, torch.float32, 36,
-            id="128b-atom-64b",
+            (cl.SwizzleSpan.SWIZZLE_128B, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_64B),
+            torch.float32, 36, id="128b-atom-64b",
         ),
     ),
 )
 def test_tensor_map_tiled_rejects_tile_wider_than_swizzle(swizzle, dtype, tile_width):
     source = torch.empty((8, 160), dtype=dtype, device="cuda")
+    swizzle_span, swizzle_atomicity = swizzle
     with pytest.raises(
         ValueError, match=r"first tile dimension spans .* exceeding the .* swizzle span"
     ):
-        cl.tensor_map_tiled(source, (tile_width, 4), order=cl.AxisOrder.REVERSE, swizzle=swizzle)
+        cl.tensor_map_tiled(
+            source, (tile_width, 4), order=cl.AxisOrder.REVERSE,
+            swizzle_span=swizzle_span, swizzle_atomicity=swizzle_atomicity
+        )
 
 
 @pytest.mark.parametrize(
@@ -580,7 +599,7 @@ def test_tensor_map_replace_flatten_3D():
                 rank=1,
                 global_dim=(0, 512),
                 box_dim=(0, 16),
-                swizzle_mode=cl.SwizzleMode.SWIZZLE_NONE,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_NONE,
                 swizzle_atomicity=cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B,
                 interleave=cl.TensorMapInterleave.NONE
             )
@@ -609,7 +628,8 @@ def test_tensor_map_replace_flatten_3D():
         (4, 2, 2),
         interleave=cl.TensorMapInterleave.INTERLEAVE_16B,
         order=cl.AxisOrder.REVERSE,
-        swizzle=cl.SwizzleMode.SWIZZLE_128B_ATOM_32B_FLIP_8B
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
+        swizzle_atomicity=cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_32B_FLIP_8B
     )
     descriptor_copy = torch.empty(128, dtype=torch.uint8, device="cuda:0")
     output = torch.empty(512, dtype=torch.float32, device="cuda:0")

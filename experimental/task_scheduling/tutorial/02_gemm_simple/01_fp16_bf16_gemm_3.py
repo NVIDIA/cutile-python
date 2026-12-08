@@ -150,13 +150,13 @@ class SmemAbResource(ts.MemoryResource):
             matrix_start_address=a_smem.pointer((stage, 0)),
             leading_dimension_byte_offset=16,
             stride_dimension_byte_offset=8 * 128,
-            swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
         ).encode()
         b_desc = cl.Tcgen05SharedMemoryDescriptor(
             matrix_start_address=b_smem.pointer((stage, 0)),
             leading_dimension_byte_offset=16,
             stride_dimension_byte_offset=8 * 128,
-            swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
         ).encode()
         return cl.int64(a_desc), cl.int64(b_desc)
 
@@ -587,10 +587,10 @@ def run(tensors: dict[str, torch.Tensor], stream=None, *, verbose=False) -> None
         program.manager.print_verbose_report()
     gemm_kernel = make_gemm_kernel(program.device_manager)
     a_map = cl.tensor_map_tiled(
-        a, (BLOCK_K, BLOCK_M), order=cl.AxisOrder.REVERSE, swizzle=cl.SwizzleMode.SWIZZLE_128B
+        a, (BLOCK_K, BLOCK_M), order=cl.AxisOrder.REVERSE, swizzle_span=cl.SwizzleSpan.SWIZZLE_128B
     )
     b_map = cl.tensor_map_tiled(
-        b, (BLOCK_K, BLOCK_N), order=cl.AxisOrder.REVERSE, swizzle=cl.SwizzleMode.SWIZZLE_128B
+        b, (BLOCK_K, BLOCK_N), order=cl.AxisOrder.REVERSE, swizzle_span=cl.SwizzleSpan.SWIZZLE_128B
     )
     cl.launch(
         torch.cuda.current_stream() if stream is None else stream,

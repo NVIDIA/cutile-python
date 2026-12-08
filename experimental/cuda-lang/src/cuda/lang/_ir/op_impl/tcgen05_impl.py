@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from cuda.tile._ir.core_ops import loosely_typed_const
-from cuda.lang._enums import SwizzleMode
+from cuda.lang._enums import SwizzleSpan, SwizzleAtomicity
 from cuda.tile._ir.type import ArrayTy, DTypeSpec
 from typing import Any, NamedTuple
 
@@ -843,19 +843,21 @@ def tcgen05_shared_memory_descriptor_encode_impl(self: Var) -> Var:
     leading_dimension_mode = require_constant_int(
         descriptor.get_field("leading_dimension_mode")
     )
-    swizzle_mode = descriptor.get_field("swizzle_mode")
-    swizzle_mode = require_constant_enum(swizzle_mode, SwizzleMode)
+    swizzle_span = descriptor.get_field("swizzle_span")
+    swizzle_span = require_constant_enum(swizzle_span, SwizzleSpan)
+    swizzle_atomicity = descriptor.get_field("swizzle_atomicity")
+    swizzle_atomicity = require_constant_enum(swizzle_atomicity, SwizzleAtomicity)
     swizzle_encoding = {
-        SwizzleMode.SWIZZLE_NONE: 0,
-        SwizzleMode.SWIZZLE_128B_ATOM_32B: 1,
-        SwizzleMode.SWIZZLE_128B: 2,
-        SwizzleMode.SWIZZLE_64B: 4,
-        SwizzleMode.SWIZZLE_32B: 6,
+        (SwizzleSpan.SWIZZLE_NONE, SwizzleAtomicity.SWIZZLE_ATOMICITY_16B): 0,
+        (SwizzleSpan.SWIZZLE_128B, SwizzleAtomicity.SWIZZLE_ATOMICITY_32B): 1,
+        (SwizzleSpan.SWIZZLE_128B, SwizzleAtomicity.SWIZZLE_ATOMICITY_16B): 2,
+        (SwizzleSpan.SWIZZLE_64B, SwizzleAtomicity.SWIZZLE_ATOMICITY_16B): 4,
+        (SwizzleSpan.SWIZZLE_32B, SwizzleAtomicity.SWIZZLE_ATOMICITY_16B): 6,
     }
-    if swizzle_mode not in swizzle_encoding:
+    if (swizzle_span, swizzle_atomicity) not in swizzle_encoding:
         raise InvalidValueError(
-            f"Swizzle mode {swizzle_mode.name} is not supported by "
-            "tcgen05 shared-memory descriptors"
+            f"Swizzle span {swizzle_span.name} with Swizzle atomicity {swizzle_atomicity.name} "
+            "is not supported by tcgen05 shared-memory descriptors"
         )
 
     c_0x3ffff = strictly_typed_const(0x3FFFF, u64_ty)
@@ -901,6 +903,8 @@ def tcgen05_shared_memory_descriptor_encode_impl(self: Var) -> Var:
     leading_dimension_mode = strictly_typed_const(leading_dimension_mode, u64_ty)
     value = set_bits(value, leading_dimension_mode, 52, 1)
 
-    swizzle_value = strictly_typed_const(swizzle_encoding[swizzle_mode], u64_ty)
+    swizzle_value = strictly_typed_const(
+        swizzle_encoding[(swizzle_span, swizzle_atomicity)], u64_ty
+    )
     value = set_bits(value, swizzle_value, 61, 3)
     return value

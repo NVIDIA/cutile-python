@@ -3044,12 +3044,13 @@ static PyObject* py_tensor_map_tiled(PyObject*, PyObject* args) {
     PyObject* py_tile_shape;
     PyObject* py_order;
     int interleave;
-    int swizzle;
+    int swizzle_span;
+    int swizzle_atomicity;
     int l2_promotion;
     int oob_fill;
-    if (!PyArg_ParseTuple(args, "OOOiiii:_tensor_map_tiled",
+    if (!PyArg_ParseTuple(args, "OOOiiiii:_tensor_map_tiled",
                 &array, &py_tile_shape, &py_order,
-                &interleave, &swizzle, &l2_promotion, &oob_fill))
+                &interleave, &swizzle_span, &swizzle_atomicity, &l2_promotion, &oob_fill))
         return nullptr;
     std::optional<PythonArgKind> kind = classify_nonconstant_arg(array);
     if (!kind.has_value()
@@ -3096,7 +3097,7 @@ static PyObject* py_tensor_map_tiled(PyObject*, PyObject* args) {
             dtype, global_address,
             rank, shape.data(), strides.data(),
             tile_shape.data(), order.data(),
-            interleave, swizzle, l2_promotion, oob_fill).release();
+            interleave, swizzle_span, swizzle_atomicity, l2_promotion, oob_fill).release();
 }
 
 

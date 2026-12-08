@@ -309,17 +309,17 @@ def make_fmha_decode_launcher(head_ratio, heads_kv, cfg=FmhaDecodeConfig(), *, b
         )
         tq = cl.tensor_map_tiled(
             q_view, q_box, order=(0, 1, 2, 3, 4),
-            swizzle=cl.SwizzleMode.SWIZZLE_128B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
             l2_promotion=cl.TensorMapL2Promotion.NONE,
         )
         tk = cl.tensor_map_tiled(
             k_view, (64, cfg.num_tokens_per_page, 1, 1), order=(0, 1, 2, 3),
-            swizzle=cl.SwizzleMode.SWIZZLE_128B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
             l2_promotion=cl.TensorMapL2Promotion.NONE,
         )
         tv = cl.tensor_map_tiled(
             v_view, (64, cfg.num_tokens_per_page, 1, 1), order=(0, 1, 2, 3),
-            swizzle=cl.SwizzleMode.SWIZZLE_128B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
             l2_promotion=cl.TensorMapL2Promotion.NONE,
         )
         args = (tq, tk, tv, o, seq_lens, paged_kv_indptr, paged_kv_indices)

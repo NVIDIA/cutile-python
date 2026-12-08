@@ -289,11 +289,11 @@ def test_s2g_tiled_cta_no_cluster(tile_store_mode):
 @cl.static_def
 def swizzled_shared_elements(tile_shape, mode, element_bytes):
     w, h = tile_shape
-    if mode == cl.SwizzleMode.SWIZZLE_NONE:
+    if mode == cl.SwizzleSpan.SWIZZLE_NONE:
         swizzle_bytes = 0
-    elif mode == cl.SwizzleMode.SWIZZLE_32B:
+    elif mode == cl.SwizzleSpan.SWIZZLE_32B:
         swizzle_bytes = 32
-    elif mode == cl.SwizzleMode.SWIZZLE_64B:
+    elif mode == cl.SwizzleSpan.SWIZZLE_64B:
         swizzle_bytes = 64
     else:
         swizzle_bytes = 128
@@ -301,7 +301,7 @@ def swizzled_shared_elements(tile_shape, mode, element_bytes):
     return h * row_bytes // element_bytes
 
 
-def build_copy_tiled_roundtrip_kernel(tile_shape, swizzle_mode, smem_dtype):
+def build_copy_tiled_roundtrip_kernel(tile_shape, swizzle_span, smem_dtype):
     @cl.kernel
     def kernel(input_tmap, output_tmap):
         by, bx = cl.block_index(0), cl.block_index(1)
@@ -310,7 +310,7 @@ def build_copy_tiled_roundtrip_kernel(tile_shape, swizzle_mode, smem_dtype):
         coords = (bx * w, by * h)
         element_bytes = smem_dtype.bitwidth // 8
         smem = cl.shared_array(
-            swizzled_shared_elements(tile_shape, swizzle_mode, element_bytes),
+            swizzled_shared_elements(tile_shape, swizzle_span, element_bytes),
             smem_dtype,
             alignment=1024,
         ).pointer()
@@ -331,14 +331,18 @@ def build_copy_tiled_roundtrip_kernel(tile_shape, swizzle_mode, smem_dtype):
 
 # The flip-8B mode cannot store from shared to global; atom-64B loads fault on B200.
 @pytest.mark.parametrize(
-    "swizzle_mode",
+    "swizzle",
     (
-        pytest.param(cl.SwizzleMode.SWIZZLE_NONE, id="none"),
-        pytest.param(cl.SwizzleMode.SWIZZLE_32B, id="32b"),
-        pytest.param(cl.SwizzleMode.SWIZZLE_64B, id="64b"),
-        pytest.param(cl.SwizzleMode.SWIZZLE_128B, id="128b"),
+        pytest.param((cl.SwizzleSpan.SWIZZLE_NONE,
+                      cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B), id="none"),
+        pytest.param((cl.SwizzleSpan.SWIZZLE_32B,
+                      cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B), id="32b"),
+        pytest.param((cl.SwizzleSpan.SWIZZLE_64B,
+                      cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B), id="64b"),
+        pytest.param((cl.SwizzleSpan.SWIZZLE_128B,
+                      cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B), id="128b"),
         pytest.param(
-            cl.SwizzleMode.SWIZZLE_128B_ATOM_32B,
+            (cl.SwizzleSpan.SWIZZLE_128B, cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_32B),
             marks=require_blackwell_or_newer(),
             id="128b-atom-32b",
         ),
@@ -354,19 +358,24 @@ def build_copy_tiled_roundtrip_kernel(tile_shape, swizzle_mode, smem_dtype):
     ),
 )
 @require_hopper_or_newer()
-def test_tiled_roundtrip_swizzle(swizzle_mode, dtype):
+def test_tiled_roundtrip_swizzle(swizzle, dtype):
+    swizzle_span, swizzle_atomicity = swizzle
     element_bytes = torch.empty((), dtype=dtype).element_size()
     tm, tn = 16, 16 // element_bytes
     (x, y), (grid, block) = make_inputs((96, 160), dtype, (tm, tn))
-    x_map = cl.tensor_map_tiled(x, (tn, tm), order=(1, 0), swizzle=swizzle_mode)
-    y_map = cl.tensor_map_tiled(y, (tn, tm), order=(1, 0), swizzle=swizzle_mode)
+    x_map = cl.tensor_map_tiled(
+        x, (tn, tm), order=(1, 0), swizzle_span=swizzle_span, swizzle_atomicity=swizzle_atomicity
+    )
+    y_map = cl.tensor_map_tiled(
+        y, (tn, tm), order=(1, 0), swizzle_span=swizzle_span, swizzle_atomicity=swizzle_atomicity
+    )
     smem_dtype = {
         torch.float8_e4m3fn: cl.uint8,
         torch.float4_e2m1fn_x2: cl.float4_e2m1fn_x2,
         torch.float16: cl.float16,
         torch.float32: cl.float32,
     }[dtype]
-    kernel = build_copy_tiled_roundtrip_kernel((tn, tm), swizzle_mode, smem_dtype)
+    kernel = build_copy_tiled_roundtrip_kernel((tn, tm), swizzle_span, smem_dtype)
     cl.launch(
         torch.cuda.current_stream(), grid, block, kernel,
         (x_map, y_map),
@@ -375,20 +384,20 @@ def test_tiled_roundtrip_swizzle(swizzle_mode, dtype):
 
 
 @pytest.mark.parametrize(
-    ("direction", "swizzle_mode"),
+    ("direction", "swizzle_atomicity"),
     (
         pytest.param(
-            "global-to-shared", cl.SwizzleMode.SWIZZLE_128B_ATOM_32B_FLIP_8B,
+            "global-to-shared", cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_32B_FLIP_8B,
             id="flip8-load",
         ),
         pytest.param(
-            "shared-to-global", cl.SwizzleMode.SWIZZLE_128B_ATOM_64B,
+            "shared-to-global", cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_64B,
             id="atom64-store",
         ),
     ),
 )
 @require_blackwell_cc100()
-def test_tensor_copy_swizzle_direction(direction, swizzle_mode):
+def test_tensor_copy_swizzle_direction(direction, swizzle_atomicity):
     @cl.kernel
     def load_kernel(input_tmap, output):
         tx = cl.thread_index(1)
@@ -418,7 +427,10 @@ def test_tensor_copy_swizzle_direction(direction, swizzle_mode):
     tensor = torch.full((8, 32), 123, dtype=torch.float32, device="cuda")
     if direction == "shared-to-global":
         tensor.zero_()
-    tensor_map = cl.tensor_map_tiled(tensor, (32, 8), order=(1, 0), swizzle=swizzle_mode)
+    tensor_map = cl.tensor_map_tiled(
+        tensor, (32, 8), order=(1, 0), swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
+        swizzle_atomicity=swizzle_atomicity
+    )
     output = torch.zeros_like(tensor) if direction == "global-to-shared" else tensor
 
     def launch_case():

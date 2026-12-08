@@ -297,7 +297,8 @@ TensorMap
    :nosignatures:
    :template: autosummary/class_no_init.rst
 
-    SwizzleMode
+    SwizzleSpan
+    SwizzleAtomicity
     AxisOrder
 
 

@@ -363,13 +363,13 @@ def fp8_b200_gemm_kernel(
                     matrix_start_address=a_smem.pointer((stage, 0)),
                     leading_dimension_byte_offset=16,
                     stride_dimension_byte_offset=8 * 128,
-                    swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+                    swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                 ).encode()
                 b_desc = cl.Tcgen05SharedMemoryDescriptor(
                     matrix_start_address=b_smem.pointer((stage, 0)),
                     leading_dimension_byte_offset=16,
                     stride_dimension_byte_offset=8 * 128,
-                    swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+                    swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                 ).encode()
                 for kk in cl.static_iter(range(tile_k // MMA_K)):
                     cl.tcgen05_mma(
@@ -700,13 +700,13 @@ def _fp8_b200_gemm_persistent_kernel(
                         ),
                         leading_dimension_byte_offset=16,
                         stride_dimension_byte_offset=8 * 128,
-                        swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+                        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                     ).encode()
                     b_desc = cl.Tcgen05SharedMemoryDescriptor(
                         matrix_start_address=b_smem.pointer((stage, 0)),
                         leading_dimension_byte_offset=16,
                         stride_dimension_byte_offset=8 * 128,
-                        swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+                        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                     ).encode()
                     for atom in cl.static_iter(range(tile_k // 128)):
                         a_atom = a_desc + atom * (cta_m * 128 >> 4)
@@ -845,11 +845,11 @@ def launch_fp8_b200_gemm(a, b, c, config, b_tma_view=None):
     a_view = make_fp8_tma_view(a)
     a_tmap = cl.tensor_map_tiled(
         a_view, (128, 128, config.tile_k // 128),
-        swizzle=cl.SwizzleMode.SWIZZLE_128B,
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
     )
     b_tmap = cl.tensor_map_tiled(
         b_tma_view, (128, config.tile_n // 2, config.tile_k // 128),
-        swizzle=cl.SwizzleMode.SWIZZLE_128B,
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
     )
     c_tmap = cl.tensor_map_tiled(
         c, (config.tile_n // config.epilogue_stages, 128), order=cl.AxisOrder.REVERSE,
@@ -937,10 +937,10 @@ def test_fp8_b200_gemm(m, n, k):
     b_rows = b.T.contiguous()
     b_view = make_fp8_tma_view(b_rows)
     a_tmap = cl.tensor_map_tiled(
-        a_view, (128, 128, 1), swizzle=cl.SwizzleMode.SWIZZLE_128B
+        a_view, (128, 128, 1), swizzle_span=cl.SwizzleSpan.SWIZZLE_128B
     )
     b_tmap = cl.tensor_map_tiled(
-        b_view, (128, 128, 1), swizzle=cl.SwizzleMode.SWIZZLE_128B
+        b_view, (128, 128, 1), swizzle_span=cl.SwizzleSpan.SWIZZLE_128B
     )
     c_tmap = cl.tensor_map_tiled(c, (256, 128), order=cl.AxisOrder.REVERSE)
 

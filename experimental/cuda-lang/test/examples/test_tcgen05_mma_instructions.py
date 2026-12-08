@@ -182,13 +182,13 @@ def make_tcgen05_mma_kernel(
                 matrix_start_address=matrix_a,
                 leading_dimension_byte_offset=0,
                 stride_dimension_byte_offset=8 * 128,
-                swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
             ).encode()
             b_descriptor = cl.Tcgen05SharedMemoryDescriptor(
                 matrix_start_address=matrix_b,
                 leading_dimension_byte_offset=0,
                 stride_dimension_byte_offset=8 * 128,
-                swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
             ).encode()
             sparse_metadata = tmem + SPARSE_METADATA_COLUMN if is_sparse else None
 

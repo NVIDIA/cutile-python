@@ -117,7 +117,7 @@ def _mma_descriptor(smem_values, stage):
             matrix_start_address=smem_values.pointer((stage, 0)),
             leading_dimension_byte_offset=16,
             stride_dimension_byte_offset=8 * 128,
-            swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
         ).encode()
     )
 
@@ -128,7 +128,7 @@ def _scale_descriptor(smem_values, stage):
             matrix_start_address=smem_values.pointer((stage, 0)),
             leading_dimension_byte_offset=16,
             stride_dimension_byte_offset=128,
-            swizzle_mode=cl.SwizzleMode.SWIZZLE_NONE,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_NONE,
         ).encode()
     )
 
@@ -1235,10 +1235,10 @@ def run(
     if verbose:
         program.manager.print_verbose_report()
     a_map = cl.tensor_map_tiled(
-        a, (PACKED_BLOCK_K, CTA_M, 1), swizzle=cl.SwizzleMode.SWIZZLE_128B
+        a, (PACKED_BLOCK_K, CTA_M, 1), swizzle_span=cl.SwizzleSpan.SWIZZLE_128B
     )
     b_map = cl.tensor_map_tiled(
-        b, (PACKED_BLOCK_K, CTA_N, 1), swizzle=cl.SwizzleMode.SWIZZLE_128B
+        b, (PACKED_BLOCK_K, CTA_N, 1), swizzle_span=cl.SwizzleSpan.SWIZZLE_128B
     )
     sfa_map = cl.tensor_map_tiled(sfa, (256, 4, 1, 1))
     sfb_map = cl.tensor_map_tiled(sfb, (256, 4, 1, 1))

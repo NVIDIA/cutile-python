@@ -343,13 +343,13 @@ def two_cta_tcgen05_kernel(a_tmap, b_tmap, c_tmap):
                 matrix_start_address=a_smem,
                 leading_dimension_byte_offset=16,
                 stride_dimension_byte_offset=8 * 128,
-                swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
             ).encode()
             b_desc = cl.Tcgen05SharedMemoryDescriptor(
                 matrix_start_address=b_smem,
                 leading_dimension_byte_offset=16,
                 stride_dimension_byte_offset=8 * 128,
-                swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
             ).encode()
             instruction = cl.Tcgen05InstructionDescriptor(
                 d_type=cl.float32,
@@ -413,8 +413,8 @@ def test_two_cta_tcgen05():
     a_view = make_3d_view(a)
     b_rows = b.T.contiguous()
     b_view = make_3d_view(b_rows)
-    a_tmap = cl.tensor_map_tiled(a_view, (64, 128, 1), swizzle=cl.SwizzleMode.SWIZZLE_128B)
-    b_tmap = cl.tensor_map_tiled(b_view, (64, 64, 1), swizzle=cl.SwizzleMode.SWIZZLE_128B)
+    a_tmap = cl.tensor_map_tiled(a_view, (64, 128, 1), swizzle_span=cl.SwizzleSpan.SWIZZLE_128B)
+    b_tmap = cl.tensor_map_tiled(b_view, (64, 64, 1), swizzle_span=cl.SwizzleSpan.SWIZZLE_128B)
     c_tmap = cl.tensor_map_tiled(c, (128, 128), order=cl.AxisOrder.REVERSE)
     cl.launch(
         torch.cuda.current_stream(),
@@ -475,13 +475,13 @@ def tma_tcgen05_kernel(a_tmap, b_tmap, c_tmap):
         matrix_start_address=a_smem,
         leading_dimension_byte_offset=16,
         stride_dimension_byte_offset=8 * 128,
-        swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
     ).encode()
     b_desc = cl.Tcgen05SharedMemoryDescriptor(
         matrix_start_address=b_smem,
         leading_dimension_byte_offset=16,
         stride_dimension_byte_offset=8 * 128,
-        swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
     ).encode()
     instruction = cl.Tcgen05InstructionDescriptor(
         d_type=cl.float32,
@@ -577,8 +577,8 @@ def test_tma_tcgen05():
     a_view = make_3d_view(a)
     b_rows = b.T.contiguous()
     b_view = make_3d_view(b_rows)
-    a_tmap = cl.tensor_map_tiled(a_view, (64, 128, 1), swizzle=cl.SwizzleMode.SWIZZLE_128B)
-    b_tmap = cl.tensor_map_tiled(b_view, (64, 64, 1), swizzle=cl.SwizzleMode.SWIZZLE_128B)
+    a_tmap = cl.tensor_map_tiled(a_view, (64, 128, 1), swizzle_span=cl.SwizzleSpan.SWIZZLE_128B)
+    b_tmap = cl.tensor_map_tiled(b_view, (64, 64, 1), swizzle_span=cl.SwizzleSpan.SWIZZLE_128B)
     c_tmap = cl.tensor_map_tiled(c, (128, 128), order=cl.AxisOrder.REVERSE)
     cl.launch(
         torch.cuda.current_stream(),
@@ -934,13 +934,13 @@ def matmul_multicta_kernel(
                         matrix_start_address=a_smem.pointer((stage, 0)),
                         leading_dimension_byte_offset=16,
                         stride_dimension_byte_offset=8 * 128,
-                        swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+                        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                     ).encode()
                     b_desc = cl.Tcgen05SharedMemoryDescriptor(
                         matrix_start_address=b_smem.pointer((stage, 0)),
                         leading_dimension_byte_offset=16,
                         stride_dimension_byte_offset=8 * 128,
-                        swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+                        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                     ).encode()
                     for kk in cl.static_iter(range(tile_k // MMA_K)):
                         cl.tcgen05_mma(
@@ -1049,8 +1049,8 @@ def test_matmul_multicta():
     a_view = make_3d_view(a)
     b_rows = b.T.contiguous()
     b_view = make_3d_view(b_rows)
-    a_tmap = cl.tensor_map_tiled(a_view, (64, 128, 1), swizzle=cl.SwizzleMode.SWIZZLE_128B)
-    b_tmap = cl.tensor_map_tiled(b_view, (64, 128, 1), swizzle=cl.SwizzleMode.SWIZZLE_128B)
+    a_tmap = cl.tensor_map_tiled(a_view, (64, 128, 1), swizzle_span=cl.SwizzleSpan.SWIZZLE_128B)
+    b_tmap = cl.tensor_map_tiled(b_view, (64, 128, 1), swizzle_span=cl.SwizzleSpan.SWIZZLE_128B)
     c_tmap = cl.tensor_map_tiled(c, (32, 128), order=cl.AxisOrder.REVERSE)
     cl.launch(
         torch.cuda.current_stream(),

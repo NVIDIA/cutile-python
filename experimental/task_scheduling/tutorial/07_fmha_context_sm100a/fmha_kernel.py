@@ -1269,25 +1269,25 @@ def get_host_launcher(pipeline):
                 ragged_q,
                 (cfg.tma_copy_q_granu_inner, 1, cfg.q_tile_m, 1, 1),
                 order=(0, 1, 2, 3, 4),
-                swizzle=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                 l2_promotion=cl.TensorMapL2Promotion.NONE,
             )
             kv_box = (cfg.tma_copy_kv_granu_inner, cfg.num_tokens_per_page, 1, 1)
             k_map = cl.tensor_map_tiled(
                 k, kv_box, order=(0, 1, 2, 3),
-                swizzle=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                 l2_promotion=cl.TensorMapL2Promotion.L2_128B,
             )
             v_map = cl.tensor_map_tiled(
                 v, kv_box, order=(0, 1, 2, 3),
-                swizzle=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                 l2_promotion=cl.TensorMapL2Promotion.L2_128B,
             )
             o_map = cl.tensor_map_tiled(
                 ragged_o,
                 (cfg.tma_copy_o_granu_inner, 1, cfg.q_tile_m, 1, 1),
                 order=(0, 1, 2, 3, 4),
-                swizzle=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                 l2_promotion=cl.TensorMapL2Promotion.NONE,
             )
             cl.launch(
@@ -1308,25 +1308,25 @@ def get_host_launcher(pipeline):
                 ragged_q,
                 (cfg.tma_copy_q_granu_inner, 1, cfg.q_tile_m, 1, 1),
                 order=(0, 1, 2, 3, 4),
-                swizzle=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                 l2_promotion=cl.TensorMapL2Promotion.NONE,
             )
             kv_box = (cfg.tma_copy_kv_granu_inner, 1, cfg.kv_tile_n)
             k_map = cl.tensor_map_tiled(
                 k, kv_box, order=(0, 1, 2),
-                swizzle=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                 l2_promotion=cl.TensorMapL2Promotion.NONE,
             )
             v_map = cl.tensor_map_tiled(
                 v, kv_box, order=(0, 1, 2),
-                swizzle=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                 l2_promotion=cl.TensorMapL2Promotion.NONE,
             )
             o_map = cl.tensor_map_tiled(
                 ragged_o,
                 (cfg.tma_copy_o_granu_inner, 1, cfg.q_tile_m, 1, 1),
                 order=(0, 1, 2, 3, 4),
-                swizzle=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                 l2_promotion=cl.TensorMapL2Promotion.NONE,
             )
             cl.launch(
@@ -1344,7 +1344,7 @@ def get_host_launcher(pipeline):
                 q,
                 (cfg.tma_copy_q_granu_inner, 1, cfg.q_tile_m, 1),
                 order=(0, 1, 2, 3),
-                swizzle=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                 l2_promotion=(
                     cl.TensorMapL2Promotion.NONE
                     if cfg.head_paired else cl.TensorMapL2Promotion.L2_128B
@@ -1353,19 +1353,19 @@ def get_host_launcher(pipeline):
             kv_box = (cfg.tma_copy_kv_granu_inner, 1, cfg.kv_tile_n, 1)
             k_map = cl.tensor_map_tiled(
                 k, kv_box, order=(0, 1, 2, 3),
-                swizzle=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                 l2_promotion=cl.TensorMapL2Promotion.L2_128B,
             )
             v_map = cl.tensor_map_tiled(
                 v, kv_box, order=(0, 1, 2, 3),
-                swizzle=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                 l2_promotion=cl.TensorMapL2Promotion.L2_128B,
             )
             o_map = cl.tensor_map_tiled(
                 o,
                 (cfg.tma_copy_o_granu_inner, 1, cfg.q_tile_m, 1),
                 order=(0, 1, 2, 3),
-                swizzle=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
                 l2_promotion=cl.TensorMapL2Promotion.NONE,
             )
             cl.launch(

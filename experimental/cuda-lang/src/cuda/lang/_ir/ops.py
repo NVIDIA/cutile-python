@@ -153,8 +153,8 @@ from .._stub.cluster_launch_control import (
     cluster_launch_control_is_canceled,
     cluster_launch_control_get_first_block_index,
 )
-from .._enums import (SwizzleMode, TensorMapInterleave, TensorMapFloatOOBFill,
-                      TensorMapL2Promotion)
+from .._enums import (SwizzleSpan, TensorMapInterleave, TensorMapFloatOOBFill,
+                      TensorMapL2Promotion, SwizzleAtomicity)
 from .._stub import (
     foreign_function,
     core_api,
@@ -789,7 +789,8 @@ class CreateTensorMap(Operation, opcode="create_tensor_map"):
     tile_shape: tuple[Var, ...] = operand()
     data_type: TensorMapDataType = attribute()
     interleave: TensorMapInterleave = attribute()
-    swizzle: SwizzleMode = attribute()
+    swizzle_span: SwizzleSpan = attribute()
+    swizzle_atomicity: SwizzleAtomicity = attribute()
     l2_promotion: TensorMapL2Promotion = attribute()
     oob_fill: TensorMapFloatOOBFill = attribute()
 
@@ -832,7 +833,8 @@ def tensor_map_tiled_impl(
     tile_shape: Var,
     order: Var,
     interleave: Var,
-    swizzle: Var,
+    swizzle_span: Var,
+    swizzle_atomicity: Var,
     l2_promotion: Var,
     oob_fill: Var,
 ) -> Var:
@@ -856,7 +858,8 @@ def tensor_map_tiled_impl(
     except (TypeError, ValueError) as error:
         raise TypeCheckingError(str(error)) from None
     interleave = require_constant_enum(interleave, TensorMapInterleave)
-    swizzle = require_constant_enum(swizzle, SwizzleMode)
+    swizzle_span = require_constant_enum(swizzle_span, SwizzleSpan)
+    swizzle_atomicity = require_constant_enum(swizzle_atomicity, SwizzleAtomicity)
     l2_promotion = require_constant_enum(l2_promotion, TensorMapL2Promotion)
     oob_fill = require_constant_enum(oob_fill, TensorMapFloatOOBFill)
     data_type = _tensor_map_data_type(array_ty.dtype)
@@ -869,7 +872,9 @@ def tensor_map_tiled_impl(
                          array_strides=tuple(array_val.strides[i] for i in order),
                          data_type=data_type, tile_shape=tile_dimensions,
                          interleave=interleave,
-                         swizzle=swizzle, l2_promotion=l2_promotion,
+                         swizzle_span=swizzle_span,
+                         swizzle_atomicity=swizzle_atomicity,
+                         l2_promotion=l2_promotion,
                          oob_fill=oob_fill)
 
 

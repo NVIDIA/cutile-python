@@ -303,10 +303,10 @@ def make_tensor_maps(a, b, cfg):
         a_kbox,
         (64, cfg.tile_m, cfg.tile_k // 64, 1),
         order=cl.AxisOrder.REVERSE,
-        swizzle=cl.SwizzleMode.SWIZZLE_128B,
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
     )
     tma_b_desc = cl.tensor_map_tiled(
-        b, (64, cfg.tile_n, 1), order=cl.AxisOrder.REVERSE, swizzle=cl.SwizzleMode.SWIZZLE_128B
+        b, (64, cfg.tile_n, 1), order=cl.AxisOrder.REVERSE, swizzle_span=cl.SwizzleSpan.SWIZZLE_128B
     )
     return tma_a_desc, tma_b_desc
 

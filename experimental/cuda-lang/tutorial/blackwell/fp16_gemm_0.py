@@ -126,13 +126,13 @@ def _kernel(
                 matrix_start_address=a_smem,
                 leading_dimension_byte_offset=16,
                 stride_dimension_byte_offset=8 * 128,
-                swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
             ).encode()
             b_desc = cl.Tcgen05SharedMemoryDescriptor(
                 matrix_start_address=b_smem,
                 leading_dimension_byte_offset=16,
                 stride_dimension_byte_offset=8 * 128,
-                swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+                swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
             ).encode()
 
             for kk in cl.static_iter(range(BLOCK_K // MMA_K)):
@@ -252,13 +252,13 @@ def run(tensors: dict[str, torch.Tensor], stream=None) -> None:
         a,
         (BLOCK_K, BLOCK_M),
         order=cl.AxisOrder.REVERSE,
-        swizzle=cl.SwizzleMode.SWIZZLE_128B,
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
     )
     b_tmap = cl.tensor_map_tiled(
         b,
         (BLOCK_K, BLOCK_N),
         order=cl.AxisOrder.REVERSE,
-        swizzle=cl.SwizzleMode.SWIZZLE_128B,
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
     )
     bias = tensors.get("bias")
     if bias is not None and bias.shape != (m,):

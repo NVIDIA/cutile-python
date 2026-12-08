@@ -200,7 +200,7 @@ from cuda.lang._stub import libdevice as _libdevice  # noqa: F401
 from cuda.lang._stub import nvvm as _nvvm  # noqa: F401
 
 from cuda.lang._stub.tensor_map import (
-    SwizzleMode,
+    SwizzleSpan,
     SwizzleAtomicity,
     TensorMapInterleave,
     TensorMapFloatOOBFill,
@@ -415,7 +415,7 @@ __all__ = (
     "fence",
     "fence_proxy_bidirectional",
     "compile_simt",
-    "SwizzleMode",
+    "SwizzleSpan",
     "SwizzleAtomicity",
     "TensorMapInterleave",
     "TensorMapFloatOOBFill",

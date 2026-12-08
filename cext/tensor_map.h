@@ -25,7 +25,8 @@ PyPtr tensor_map_tiled(
         const uint32_t* shape,
         const uint32_t* order,
         int interleave,
-        int swizzle,
+        int swizzle_span,
+        int swizzle_atomicity,
         int l2_promotion,
         int oob_fill);
 
@@ -53,7 +54,8 @@ int32_t native_tensor_map_encode_tiled(
         const int64_t* global_element_strides,
         const int64_t* tile_dimensions,
         int32_t interleave,
-        int32_t swizzle,
+        int32_t swizzle_span,
+        int swizzle_atomicity,
         int32_t l2_promotion,
         int32_t oob_fill);
 

@@ -28,7 +28,7 @@ def smem_descriptor(ptr, leading):
             matrix_start_address=ptr,
             leading_dimension_byte_offset=leading,
             stride_dimension_byte_offset=1024,
-            swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
         ).encode()
     )
 

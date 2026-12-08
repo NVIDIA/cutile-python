@@ -6,7 +6,7 @@ from enum import Enum, auto
 from cuda.tile import MemoryScope, RoundingMode
 from cuda.tile._memory_model import MemorySpace
 from cuda.tile._cext import (
-    SwizzleMode,
+    SwizzleSpan,
     SwizzleAtomicity,
     TensorMapInterleave,
     TensorMapFloatOOBFill,
@@ -503,7 +503,7 @@ __all__ = (
     "AtomicOp",
     "RoundingMode",
     "SaturationMode",
-    "SwizzleMode",
+    "SwizzleSpan",
     "SwizzleAtomicity",
     "TensorMapInterleave",
     "TensorMapFloatOOBFill",

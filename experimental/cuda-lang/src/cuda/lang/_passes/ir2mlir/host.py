@@ -594,7 +594,8 @@ def _declare_encode_tensor_map_tiled_builtin(
             pointer_type,  # global element strides
             pointer_type,  # tile dimensions
             i32,  # CUtensorMapInterleave
-            i32,  # CUtensorMapSwizzle
+            i32,  # swizzle span
+            i32,  # swizzle atomicity
             i32,  # CUtensorMapL2promotion
             i32,  # CUtensorMapFloatOOBfill
         ),
@@ -688,7 +689,8 @@ def lower_create_tensor_map(
         global_element_strides,
         tile_dimensions,
         mlir_constant_of_type(T.i32(), operation.interleave.value),
-        mlir_constant_of_type(T.i32(), operation.swizzle.value),
+        mlir_constant_of_type(T.i32(), operation.swizzle_span.value),
+        mlir_constant_of_type(T.i32(), operation.swizzle_atomicity.value),
         mlir_constant_of_type(T.i32(), operation.l2_promotion.value),
         mlir_constant_of_type(T.i32(), operation.oob_fill.value),
     )

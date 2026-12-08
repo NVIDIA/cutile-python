@@ -40,7 +40,8 @@ from .nvvm import P3, P6
 from . import nvvm as _nvvm
 from .._enums import (
     CTAGroup,
-    SwizzleMode,
+    SwizzleSpan,
+    SwizzleAtomicity,
     Tcgen05MMAKind,
     Tcgen05MMABlockScaleKind,
     Tcgen05MMAScaleVectorSize,
@@ -616,8 +617,15 @@ class Tcgen05SharedMemoryDescriptor:
     """Describe the shared-memory layout of a matrix operand for tcgen05.
 
     The encoded descriptor is passed as ``matrix_a`` or ``matrix_b`` to
-    :func:`tcgen05_mma`. Its address, strides, and swizzle mode must describe the
-    same physical layout that was used to populate shared memory.
+    :func:`tcgen05_mma`. Its address, strides, swizzle span, and swizzle atomicity
+    must describe the same physical layout that was used to populate shared memory.
+
+    ``swizzle_span`` and ``swizzle_atomicity`` must be compile-time constants.
+    Atomicity defaults to :attr:`SwizzleAtomicity.SWIZZLE_ATOMICITY_16B`, which
+    is accepted for every span. A 128B span also accepts
+    :attr:`SwizzleAtomicity.SWIZZLE_ATOMICITY_32B`; the layout and element-type
+    restrictions below still apply. The 32B-with-8B-flip and 64B atomicities
+    available to TMA are not supported by this descriptor.
 
     How ``tcgen05`` Organizes a Swizzled Matrix
     -------------------------------------------
@@ -645,7 +653,7 @@ class Tcgen05SharedMemoryDescriptor:
     .. list-table:: ``tcgen05`` Swizzle Atom Shapes
        :header-rows: 1
 
-       * - Swizzle mode
+       * - Swizzle span and atomicity
          - K-major atom (M/N x K)
          - MN-major atom (M/N x K)
          - Atom bytes
@@ -700,8 +708,9 @@ class Tcgen05SharedMemoryDescriptor:
     TMA swizzling and tcgen05 layout are separate requirements. A TMA tensor map
     controls how a copy permutes addresses in shared memory. A tcgen05 shared-
     memory descriptor controls how MMA interprets those addresses as a matrix.
-    Using the same :class:`SwizzleMode` in both descriptors is necessary, but it
-    does not by itself make their layouts compatible.
+    Using the same :class:`SwizzleSpan` and :class:`SwizzleAtomicity` in both
+    descriptors is necessary, but it does not by itself make their layouts
+    compatible.
 
     For example, in a K-major tensor map, descriptor axis zero is K. TMA permits
     a 128B-swizzled BF16 tile with a K extent of 32, meaning
@@ -750,7 +759,7 @@ class Tcgen05SharedMemoryDescriptor:
             a_view,
             (64, BLOCK_M, BLOCK_K // 64),
             order=(2, 0, 1),
-            swizzle=cl.SwizzleMode.SWIZZLE_128B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
         )
 
     Before applying the swizzle permutation, TMA packs the tile in descriptor-
@@ -767,7 +776,7 @@ class Tcgen05SharedMemoryDescriptor:
             matrix_start_address=a_smem_addr,
             leading_dimension_byte_offset=16,
             stride_dimension_byte_offset=8 * 128,
-            swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
         ).encode()
 
     To see why the split and permutation are needed, first consider using the
@@ -779,7 +788,7 @@ class Tcgen05SharedMemoryDescriptor:
             a,
             (BLOCK_K, BLOCK_M),  # Descriptor-axis order is (K, M).
             order=(1, 0),
-            swizzle=cl.SwizzleMode.SWIZZLE_128B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
         )
 
     For BF16, ``BLOCK_K <= 64`` satisfies TMA's Swizzle 128B width constraint;
@@ -825,10 +834,10 @@ class Tcgen05SharedMemoryDescriptor:
     A TMA-produced shared-memory layout can be consumed by tcgen05 when every
     region that tcgen05 interprets as one swizzle atom contains exactly the
     logical matrix coordinates specified by the PTX atom shape. To preserve this
-    invariant for any supported swizzle mode, major-ness, and element type:
+    invariant for any supported swizzle, major-ness, and element type:
 
-    * Use the same :class:`SwizzleMode` for the TMA tensor map and the
-      :class:`Tcgen05SharedMemoryDescriptor`.
+    * Use the same :class:`SwizzleSpan` and :class:`SwizzleAtomicity` for the
+      TMA tensor map and the :class:`Tcgen05SharedMemoryDescriptor`.
     * Convert the PTX atom shape from 16-byte cells to the operand's element
       extents. The resulting layout must contain complete atom rows.
     * Factor the logical tile into an outer grid of complete atoms. For a K-major
@@ -862,7 +871,8 @@ class Tcgen05SharedMemoryDescriptor:
     leading_dimension_mode: LeadingDimensionMode = (
         LeadingDimensionMode.ByteOffsetRelative
     )
-    swizzle_mode: SwizzleMode = SwizzleMode.SWIZZLE_NONE
+    swizzle_span: SwizzleSpan = SwizzleSpan.SWIZZLE_NONE
+    swizzle_atomicity: SwizzleAtomicity = SwizzleAtomicity.SWIZZLE_ATOMICITY_16B
 
     @simt_stub
     def encode(self) -> int: ...

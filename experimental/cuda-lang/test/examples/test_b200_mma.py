@@ -222,13 +222,13 @@ def make_mma_kernel(
                             matrix_start_address=a_stage_ptr,
                             leading_dimension_byte_offset=16,
                             stride_dimension_byte_offset=8 * 128,
-                            swizzle_mode=(cl.SwizzleMode.SWIZZLE_128B),
+                            swizzle_span=(cl.SwizzleSpan.SWIZZLE_128B),
                         ).encode()
                         b_desc = cl.Tcgen05SharedMemoryDescriptor(
                             matrix_start_address=b_stage_ptr,
                             leading_dimension_byte_offset=16,
                             stride_dimension_byte_offset=8 * 128,
-                            swizzle_mode=(cl.SwizzleMode.SWIZZLE_128B),
+                            swizzle_span=(cl.SwizzleSpan.SWIZZLE_128B),
                         ).encode()
 
                         cl.mbarrier_wait_parity(
@@ -387,12 +387,12 @@ def test_tcgen05_mma(block_n, cta_group, num_stages, m, n, k):
     a_tmap = cl.tensor_map_tiled(
         a_tma_view,
         (64, BLOCK_M, BLOCK_K // 64),
-        swizzle=cl.SwizzleMode.SWIZZLE_128B,
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
     )
     b_tmap = cl.tensor_map_tiled(
         b_tma_view,
         (64, block_n // cta_group, BLOCK_K // 64),
-        swizzle=cl.SwizzleMode.SWIZZLE_128B,
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
     )
     args = (a_tmap, b_tmap, c.reshape(m * n), m, n, k)
     grid = ((m // BLOCK_M) * (n // block_n), 1, 1)

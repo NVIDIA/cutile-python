@@ -101,7 +101,7 @@ def qk_descriptor(pointer, row_count, chunk):
         matrix_start_address=pointer,
         leading_dimension_byte_offset=16,
         stride_dimension_byte_offset=8 * 128,
-        swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
     ).encode()
     return base + 2 * (chunk % 4) + (row_count // 16) * 128 * (chunk // 4)
 
@@ -111,7 +111,7 @@ def v_descriptor(pointer, chunk):
         matrix_start_address=pointer,
         leading_dimension_byte_offset=4096,
         stride_dimension_byte_offset=8 * 128,
-        swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
     ).encode()
     return base + 128 * chunk
 
@@ -764,18 +764,18 @@ def run_mha(q, k, v):
     o_view = make_tma_view(output)
     q_tmap = cl.tensor_map_tiled(
         q_view, (64, BLOCK_M, HEAD_DIM_QK // 64, 1, 1),
-        swizzle=cl.SwizzleMode.SWIZZLE_128B,
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
     )
     k_tmap = cl.tensor_map_tiled(
         k_view, (64, BLOCK_N // 2, HEAD_DIM_QK // 64, 1, 1),
-        swizzle=cl.SwizzleMode.SWIZZLE_128B,
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
     )
     v_tmap = cl.tensor_map_tiled(
-        v_view, (64, BLOCK_N, 1, 1, 1), swizzle=cl.SwizzleMode.SWIZZLE_128B
+        v_view, (64, BLOCK_N, 1, 1, 1), swizzle_span=cl.SwizzleSpan.SWIZZLE_128B
     )
     o_tmap = cl.tensor_map_tiled(
         o_view, (64, BLOCK_M, HEAD_DIM_V // 64, 1, 1),
-        swizzle=cl.SwizzleMode.SWIZZLE_128B,
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
     )
     cl.launch(
         torch.cuda.current_stream(),

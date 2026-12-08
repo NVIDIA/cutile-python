@@ -26,7 +26,7 @@ from cuda.lang._stub.tensor_map import tensor_map_replace
 from cuda.tile._ir.arithmetic_ops import binary_arithmetic_tensorlike
 from cuda.tile._ir.core_ops import loosely_typed_const
 from cuda.tile._cext import (
-    SwizzleMode,
+    SwizzleSpan,
     TensorMapInterleave,
     TensorMapFloatOOBFill,
     SwizzleAtomicity,
@@ -86,7 +86,7 @@ def tensor_map_replace_c_impl(
     fill_mode: Var,
     element_type: Var,
     swizzle_atomicity: Var,
-    swizzle_mode: Var,
+    swizzle_span: Var,
     rank: Var,
     global_dim: Var,
     global_stride: Var,
@@ -106,8 +106,8 @@ def tensor_map_replace_c_impl(
         tensor_map_replace_element_type_impl(descriptor, element_type)
     if not is_none(swizzle_atomicity):
         tensor_map_replace_swizzle_atomicity_impl(descriptor, swizzle_atomicity)
-    if not is_none(swizzle_mode):
-        tensor_map_replace_swizzle_mode_impl(descriptor, swizzle_mode)
+    if not is_none(swizzle_span):
+        tensor_map_replace_swizzle_span_impl(descriptor, swizzle_span)
     if not is_none(rank):
         tensor_map_replace_rank_impl(descriptor, rank)
     if not is_none(global_dim):
@@ -224,13 +224,13 @@ def tensor_map_replace_swizzle_atomicity_impl(descriptor: Var, new_swizzle_atomi
     _tensor_map_replace_add_operation(descriptor, "swizzle.atomicity", atomicity)
 
 
-def tensor_map_replace_swizzle_mode_impl(descriptor: Var, new_swizzle_mode: Var):
-    swizzle_mode = require_constant_enum(new_swizzle_mode, SwizzleMode)
-    match swizzle_mode:
-        case SwizzleMode.SWIZZLE_NONE: swizzle_mode = loosely_typed_const(0)
-        case SwizzleMode.SWIZZLE_32B: swizzle_mode = loosely_typed_const(1)
-        case SwizzleMode.SWIZZLE_64B: swizzle_mode = loosely_typed_const(2)
-        case SwizzleMode.SWIZZLE_128B: swizzle_mode = loosely_typed_const(3)
-        case _: raise TypeCheckingError("Only swizzle modes: SWIZZLE_NONE, SWIZZLE_32B,"
+def tensor_map_replace_swizzle_span_impl(descriptor: Var, new_swizzle_span: Var):
+    swizzle_span = require_constant_enum(new_swizzle_span, SwizzleSpan)
+    match swizzle_span:
+        case SwizzleSpan.SWIZZLE_NONE: swizzle_span = loosely_typed_const(0)
+        case SwizzleSpan.SWIZZLE_32B: swizzle_span = loosely_typed_const(1)
+        case SwizzleSpan.SWIZZLE_64B: swizzle_span = loosely_typed_const(2)
+        case SwizzleSpan.SWIZZLE_128B: swizzle_span = loosely_typed_const(3)
+        case _: raise TypeCheckingError("Only swizzle spans: SWIZZLE_NONE, SWIZZLE_32B,"
                                         "SWIZZLE_64B, and SWIZZLE_128B are supported")
-    _tensor_map_replace_add_operation(descriptor, "swizzle.mode", swizzle_mode)
+    _tensor_map_replace_add_operation(descriptor, "swizzle.mode", swizzle_span)

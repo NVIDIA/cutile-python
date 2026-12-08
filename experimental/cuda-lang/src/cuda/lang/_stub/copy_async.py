@@ -148,7 +148,7 @@ def copy_async_bulk_tensor_global_to_shared(
 
     See the `CUDA Driver API tensor-map documentation
     <https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__TENSOR__MEMORY.html>`_
-    for swizzle-mode and copy-direction compatibility.
+    for swizzle-span, atomicity, and copy-direction compatibility.
 
     Args:
         src_tensor_map_descriptor: Pointer to a tensor-map descriptor.
@@ -209,7 +209,7 @@ def copy_async_bulk_tensor_shared_to_global(
 
     See the `CUDA Driver API tensor-map documentation
     <https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__TENSOR__MEMORY.html>`_
-    for swizzle-mode and copy-direction compatibility.
+    for swizzle-span, atomicity, and copy-direction compatibility.
 
     Args:
         src_memory: Pointer to source data in shared memory.

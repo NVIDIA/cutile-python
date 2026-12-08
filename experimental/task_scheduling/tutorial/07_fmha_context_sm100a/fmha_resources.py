@@ -361,7 +361,7 @@ def _qk_descriptor(pointer, fmha_config):
             matrix_start_address=pointer,
             leading_dimension_byte_offset=0,
             stride_dimension_byte_offset=(8 * fmha_config.tma_copy_q_granu_inner * 2),
-            swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
         ).encode()
     )
 
@@ -374,7 +374,7 @@ def _pv_descriptor(pointer, fmha_config):
                 fmha_config.tma_copy_q_bytes // fmha_config.tma_copy_qkv_iters
             ),
             stride_dimension_byte_offset=(8 * fmha_config.tma_copy_kv_granu_inner * 2),
-            swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
         ).encode()
     )
 

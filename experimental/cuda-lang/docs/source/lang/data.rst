@@ -211,8 +211,8 @@ For a complete copy example and its synchronization protocol, see
 
 A tensor-map descriptor describes how a multidimensional global array is accessed
 by TMA operations. It captures the array's element type, logical shape, memory
-layout, tile shape, interleave mode, and swizzle mode in a descriptor that can
-be passed to low-level TMA intrinsics.
+layout, tile shape, interleave mode, swizzle span, and swizzle atomicity in a
+descriptor that can be passed to low-level TMA intrinsics.
 
 :func:`tensor_map_tiled` creates a tensor map from a global :class:`Array` in
 ordinary Python or a :func:`host_entry`. The resulting immutable

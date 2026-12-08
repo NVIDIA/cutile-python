@@ -251,7 +251,7 @@ def _build_smem_descriptor(shared_smem, stage_idx):
             matrix_start_address=shared_smem.pointer((stage_idx, 0)),
             leading_dimension_byte_offset=16,
             stride_dimension_byte_offset=8 * 128,
-            swizzle_mode=cl.SwizzleMode.SWIZZLE_128B,
+            swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
         ).encode()
     )
 
@@ -1280,13 +1280,13 @@ def host_function(
         a,
         (mma_tiler_mnk[2], mma_tiler_mnk_per_cta[0]),
         order=cl.AxisOrder.REVERSE,
-        swizzle=cl.SwizzleMode.SWIZZLE_128B,
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
     )
     tma_b_desc = cl.tensor_map_tiled(
         b,
         (mma_tiler_mnk[2], mma_tiler_mnk_per_cta[1]),
         order=cl.AxisOrder.REVERSE,
-        swizzle=cl.SwizzleMode.SWIZZLE_128B,
+        swizzle_span=cl.SwizzleSpan.SWIZZLE_128B,
     )
     cl.launch(
         torch.cuda.current_stream() if stream is None else stream,

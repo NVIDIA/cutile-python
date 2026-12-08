@@ -115,7 +115,7 @@ first version exposes the completion steps before introducing overlap.
            matrix_start_address=pointer,
            leading_dimension_byte_offset=16,
            stride_dimension_byte_offset=512,
-           swizzle_mode=cl.SwizzleMode.SWIZZLE_64B,
+           swizzle_span=cl.SwizzleSpan.SWIZZLE_64B,
        ).encode()
 
 
@@ -204,11 +204,11 @@ first version exposes the completion steps before introducing overlap.
    c = torch.empty((M, N), dtype=torch.float32, device="cuda:0")
    a_map = cl.tensor_map_tiled(
        a, (BLOCK_K, M), order=cl.AxisOrder.REVERSE,
-       swizzle=cl.SwizzleMode.SWIZZLE_64B,
+       swizzle_span=cl.SwizzleSpan.SWIZZLE_64B,
    )
    b_map = cl.tensor_map_tiled(
        b, (BLOCK_K, N), order=cl.AxisOrder.REVERSE,
-       swizzle=cl.SwizzleMode.SWIZZLE_64B,
+       swizzle_span=cl.SwizzleSpan.SWIZZLE_64B,
    )
    stream = torch.cuda.current_stream()
    cl.launch(stream, (1,), (THREADS,), gemm, (a_map, b_map, c))
@@ -271,8 +271,11 @@ Three descriptors have different jobs:
   for the MMA operation.
 
 A TMA tile contains 32 FP16 values per row, or 64 bytes. Both the tensor maps
-and the shared-memory descriptors select :py:obj:`SWIZZLE_64B <cuda.lang.SwizzleMode>`. For this K-major
-layout, a swizzle atom holds eight rows of 64 bytes, so the stride between
+and the shared-memory descriptors select
+:py:obj:`SWIZZLE_64B <cuda.lang.SwizzleSpan>`. Both also use the default
+``swizzle_atomicity=cl.SwizzleAtomicity.SWIZZLE_ATOMICITY_16B``. The span and
+atomicity must match between the tensor map and the MMA shared-memory
+descriptor. For this K-major layout, a swizzle atom holds eight rows of 64 bytes, so the stride between
 successive eight-row groups is 512 bytes. The buffers request 512-byte alignment
 to start on those atom boundaries, with the descriptor's default base offset
 of zero. For this swizzled K-major layout, the leading-dimension field is unused and

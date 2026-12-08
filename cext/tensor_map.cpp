@@ -9,7 +9,7 @@
 
 static PyObject* g_tensor_map_data_type;
 static PyObject* g_tensor_map_interleave;
-static PyObject* g_swizzle_mode;
+static PyObject* g_swizzle_span;
 static PyObject* g_swizzle_atomicity;
 static PyObject* g_tensor_map_l2_promotion;
 static PyObject* g_tensor_map_float_oob_fill;
@@ -247,7 +247,7 @@ Status tensor_map_validate_tile(
             swizzle_bytes = 128;
             break;
         default:
-            return raise(PyExc_ValueError, "Can't create a tensor map: invalid swizzle mode");
+            return raise(PyExc_ValueError, "Can't create a tensor map: invalid swizzle span");
     }
     if (interleave == CU_TENSOR_MAP_INTERLEAVE_NONE
             && swizzle_bytes && first_tile_bits > uint64_t{swizzle_bytes} * 8) {
@@ -317,6 +317,42 @@ static Status encode_tensor_map_tiled(
     return OK;
 }
 
+Result<CUtensorMapSwizzle> combine_swizzle_atom(int32_t swizzle_span, int32_t swizzle_atomicity) {
+    if (swizzle_span < 3 && swizzle_atomicity > 0)
+        return raise(PyExc_ValueError, "Swizzle atomicity must be 16B if swizzle span is not 128B");
+
+    CUtensorMapSwizzle combined_swizzle = static_cast<CUtensorMapSwizzle>(swizzle_span);
+    switch (swizzle_span) {
+        case CU_TENSOR_MAP_SWIZZLE_NONE:
+        case CU_TENSOR_MAP_SWIZZLE_32B:
+        case CU_TENSOR_MAP_SWIZZLE_64B:
+            if (swizzle_atomicity != 0)
+                return raise(PyExc_ValueError, "Swizzle atomicity must be 16B if swizzle span is "
+                                                "not 128B");
+            break;
+        case CU_TENSOR_MAP_SWIZZLE_128B:
+            switch (swizzle_atomicity) {
+                case 0:
+                    break;
+                case 1:
+                    combined_swizzle = CU_TENSOR_MAP_SWIZZLE_128B_ATOM_32B;
+                    break;
+                case 2:
+                    combined_swizzle = CU_TENSOR_MAP_SWIZZLE_128B_ATOM_32B_FLIP_8B;
+                    break;
+                case 3:
+                    combined_swizzle = CU_TENSOR_MAP_SWIZZLE_128B_ATOM_64B;
+                    break;
+                default:
+                    return raise(PyExc_ValueError, "Can't create a tensor map: "
+                                                    "invalid swizzle span");
+            }
+            break;
+        default:
+            return raise(PyExc_ValueError, "Can't create a tensor map: invalid swizzle span");
+    }
+    return combined_swizzle;
+}
 
 int32_t native_tensor_map_encode_tiled(
         GlobalLock& lock,
@@ -328,7 +364,8 @@ int32_t native_tensor_map_encode_tiled(
         const int64_t* global_element_strides,
         const int64_t* tile_dimensions,
         int32_t interleave,
-        int32_t swizzle,
+        int32_t swizzle_span,
+        int32_t swizzle_atomicity,
         int32_t l2_promotion,
         int32_t oob_fill) {
     if (!tile_dimensions) {
@@ -352,6 +389,10 @@ int32_t native_tensor_map_encode_tiled(
     }
     Result<const DriverApi*> driver = get_driver_api();
     if (!driver.is_ok()) return -1;
+    Result<CUtensorMapSwizzle> combined_swizzle = combine_swizzle_atom(
+                                                    swizzle_span, swizzle_atomicity
+                                                );
+    if (!combined_swizzle.is_ok()) return -1;
     if (!encode_tensor_map_tiled(
                 *driver,
                 static_cast<CUtensorMap*>(descriptor),
@@ -362,7 +403,7 @@ int32_t native_tensor_map_encode_tiled(
                 global_element_strides,
                 checked_tile_dimensions,
                 static_cast<CUtensorMapInterleave>(interleave),
-                static_cast<CUtensorMapSwizzle>(swizzle),
+                *combined_swizzle,
                 static_cast<CUtensorMapL2promotion>(l2_promotion),
                 static_cast<CUtensorMapFloatOOBfill>(oob_fill))) {
         return -1;
@@ -443,15 +484,11 @@ static Status add_python_enum(
     X(_16U4_ALIGN16B, CU_TENSOR_MAP_DATA_TYPE_16U4_ALIGN16B) \
     X(_16U6_ALIGN16B, CU_TENSOR_MAP_DATA_TYPE_16U6_ALIGN16B)
 
-#define TENSOR_MAP_SWIZZLE_ENUMS(X) \
+#define TENSOR_MAP_SWIZZLE_SPAN_ENUMS(X) \
     X(SWIZZLE_NONE, CU_TENSOR_MAP_SWIZZLE_NONE) \
     X(SWIZZLE_32B, CU_TENSOR_MAP_SWIZZLE_32B) \
     X(SWIZZLE_64B, CU_TENSOR_MAP_SWIZZLE_64B) \
-    X(SWIZZLE_128B, CU_TENSOR_MAP_SWIZZLE_128B) \
-    X(SWIZZLE_128B_ATOM_32B, CU_TENSOR_MAP_SWIZZLE_128B_ATOM_32B) \
-    X(SWIZZLE_128B_ATOM_32B_FLIP_8B, \
-      CU_TENSOR_MAP_SWIZZLE_128B_ATOM_32B_FLIP_8B) \
-    X(SWIZZLE_128B_ATOM_64B, CU_TENSOR_MAP_SWIZZLE_128B_ATOM_64B)
+    X(SWIZZLE_128B, CU_TENSOR_MAP_SWIZZLE_128B)
 
 #define TENSOR_MAP_SWIZZLE_ATOMICITY_ENUMS(X) \
     X(SWIZZLE_ATOMICITY_16B, 0) \
@@ -495,8 +532,8 @@ static Status add_tensor_map_enums(PyObject* module) {
     static const PythonEnumEntry interleave_entries[] = {
         TENSOR_MAP_INTERLEAVE_ENUMS(PYTHON_ENUM_ENTRY)
     };
-    static const PythonEnumEntry swizzle_entries[] = {
-        TENSOR_MAP_SWIZZLE_ENUMS(PYTHON_ENUM_ENTRY)
+    static const PythonEnumEntry swizzle_span_entries[] = {
+        TENSOR_MAP_SWIZZLE_SPAN_ENUMS(PYTHON_ENUM_ENTRY)
     };
     static const PythonEnumEntry swizzle_atomicity_entries[] = {
         TENSOR_MAP_SWIZZLE_ATOMICITY_ENUMS(PYTHON_ENUM_ENTRY)
@@ -529,8 +566,8 @@ static Status add_tensor_map_enums(PyObject* module) {
                 &g_tensor_map_interleave))
         return ErrorRaised;
     if (!add_python_enum(
-                module, enum_type.get(), "SwizzleMode", swizzle_entries,
-                &g_swizzle_mode))
+                module, enum_type.get(), "SwizzleSpan", swizzle_span_entries,
+                &g_swizzle_span))
         return ErrorRaised;
     if (!add_python_enum(
                 module, enum_type.get(), "SwizzleAtomicity", swizzle_atomicity_entries,
@@ -560,7 +597,7 @@ static Status add_tensor_map_enums(PyObject* module) {
 #undef TMA_LOAD_MODE_ENUMS
 #undef TENSOR_MAP_FLOAT_OOB_FILL_ENUMS
 #undef TENSOR_MAP_L2_PROMOTION_ENUMS
-#undef TENSOR_MAP_SWIZZLE_ENUMS
+#undef TENSOR_MAP_SWIZZLE_SPAN_ENUMS
 #undef TENSOR_MAP_SWIZZLE_ATOMICITY_ENUMS
 #undef TENSOR_MAP_INTERLEAVE_ENUMS
 #undef TENSOR_MAP_DATA_TYPE_ENUMS
@@ -577,7 +614,8 @@ PyPtr tensor_map_tiled(
         const uint32_t* shape,
         const uint32_t* order,
         int interleave,
-        int swizzle,
+        int swizzle_span,
+        int swizzle_atomicity,
         int l2_promotion,
         int oob_fill) {
 
@@ -600,6 +638,10 @@ PyPtr tensor_map_tiled(
     }
     Result<const DriverApi*> driver = get_driver_api();
     if (!driver.is_ok()) return {};
+    Result<CUtensorMapSwizzle> combined_swizzle = combine_swizzle_atom(
+                                                    swizzle_span, swizzle_atomicity
+                                                );
+    if (!combined_swizzle.is_ok()) return {};
     if (!encode_tensor_map_tiled(
             *driver,
             &descriptor,
@@ -610,7 +652,7 @@ PyPtr tensor_map_tiled(
             global_element_strides,
             shape,
             static_cast<CUtensorMapInterleave>(interleave),
-            static_cast<CUtensorMapSwizzle>(swizzle),
+            *combined_swizzle,
             static_cast<CUtensorMapL2promotion>(l2_promotion),
             static_cast<CUtensorMapFloatOOBfill>(oob_fill)))
         return {};
