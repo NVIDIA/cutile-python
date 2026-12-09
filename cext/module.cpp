@@ -14,6 +14,7 @@
 #include "xla_ffi_py.h"
 #include "bitstream.h"
 #include "pynvvm.h"
+#include "remote_array.h"
 #include "tensor_map.h"
 #include "value.h"
 
@@ -34,6 +35,9 @@ static int module_exec(PyObject* m) {
         return -1;
 
     if (!value_module_init(m))
+        return -1;
+
+    if (!remote_array_init(m))
         return -1;
 
     if (!tile_kernel_init(m))

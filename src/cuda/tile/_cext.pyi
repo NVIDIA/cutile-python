@@ -138,6 +138,10 @@ def foreign_dtype_object_register(foreign, native):
     ...
 
 
+def _multicast_array_from_torch_symmetric_memory(tensor, group, /) -> MulticastArray:
+    ...
+
+
 def foreign_dtype_object_to_native(foreign, /):
     ...
 
@@ -1418,6 +1422,44 @@ class _LangArray:
         ...
 
 
+# cuda.tile.MulticastArray
+class MulticastArray:
+    """A distributed array with address backed by an NVLink multicast object."""
+
+    @property
+    def dtype(self) -> "DType":
+        """The |data type| of the multicast array's elements.
+
+        Returns:
+            DType (constant):
+        """
+
+    @property
+    def ndim(self) -> int:
+        """The number of dimensions in the multicast array.
+
+        Returns:
+            int (constant):
+        """
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        """The number of elements in each of the multicast array's dimensions.
+
+        Returns:
+            tuple[int32 | int64, ...]:
+        """
+
+    @property
+    def strides(self) -> tuple[int, ...]:
+        """The number of elements to step in each dimension while traversing
+        the multicast array.
+
+        Returns:
+            tuple[int32 | int64, ...]:
+        """
+
+
 def _tensor_to_ir_var(tensor: Tile | Scalar | Vector | Pointer | OpaqueValue, /) -> Any:
     ...
 
@@ -1427,11 +1469,11 @@ def _make_symbolic_tensor(var: Any, use_tile: bool, /) \
     ...
 
 
-def _make_symbolic_array(var: Any, /) -> _TileArray | _LangArray:
+def _make_symbolic_array(var: Any, /) -> _TileArray | _LangArray | MulticastArray:
     ...
 
 
-def _array_to_ir_var(array: _TileArray | _LangArray, /) -> Any:
+def _array_to_ir_var(array: _TileArray | _LangArray | MulticastArray, /) -> Any:
     ...
 
 

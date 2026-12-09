@@ -606,6 +606,46 @@ class TensorViewTy(Type):
     pass
 
 
+# ============== MulticastArray Type ===============
+
+
+@dataclass(frozen=True)
+class MulticastArrayTy(Type):
+    _array_ty: ArrayTy
+
+    @property
+    def dtype(self) -> DType:
+        return self._array_ty.dtype
+
+    @property
+    def ndim(self) -> int:
+        return self._array_ty.ndim
+
+    @property
+    def index_dtype(self) -> DType:
+        return self._array_ty.index_dtype
+
+    @property
+    def typing_hooks(self) -> "TypingHooks":
+        return self._array_ty.typing_hooks
+
+    def make_symbol(self, var: "Var") -> Any:
+        return _make_symbolic_array(var)
+
+    def is_aggregate(self) -> bool:
+        return True
+
+    def aggregate_item_types(self) -> tuple[Type, ...]:
+        return self._array_ty.aggregate_item_types()
+
+    def make_aggregate_value(self, items: tuple["Var", ...]) -> "AggregateValue":
+        # Same ArrayValue as a plain array
+        return self._array_ty.make_aggregate_value(items)
+
+    def __str__(self):
+        return f"Multicast{self._array_ty}"
+
+
 # ============== PartitionView Type ===============
 
 
@@ -690,6 +730,9 @@ class TiledViewTy(Type):
     tile_shape: tuple[int, ...]
     padding_mode: PaddingMode
     traversal_steps: Optional[tuple[int, ...]] = None
+
+    def __post_init__(self):
+        assert isinstance(self.array_ty, ArrayTy)
 
     def is_aggregate(self) -> bool:
         return True

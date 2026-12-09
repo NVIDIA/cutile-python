@@ -21,6 +21,7 @@ CLASSES = (
     ("OpaqueValue", "OpaqueValue"),
     ("_TileArray", "TileArray"),
     ("_LangArray", "LangArray"),
+    ("MulticastArray", "MulticastArray"),
 )
 
 

@@ -12,6 +12,7 @@ repos:
     rev: 7.0.0
     hooks:
       - id: flake8
+        exclude: (^|/)docs/source/_templates/
 
   - repo: local
     hooks:

@@ -2,15 +2,20 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+from unittest import mock
+
 from typing_extensions import override
 from util import filecheck, get_bytecode
 
 import pytest
 import torch
+import torch.distributed._symmetric_memory as symm_mem
 import numpy as np
 
 import cuda.tile as ct
+from cuda.tile._cext import cconv_v3_enabled
 from cuda.tile._exception import TileTypeError
+from cuda.tile.compilation import CallingConvention
 from cuda.tile._bytecode.version import BytecodeVersion
 from conftest import requires_tileiras
 
@@ -1572,6 +1577,66 @@ class TestStrongOpOrderingMLIR(MLIRTestBase):
         (release_store_in_loop, ReleaseStoreInLoopCheckDirective),
         (release_store_after_weak_store_on_other_array,
          ReleaseStoreAfterWeakStoreOnOtherArrayCheckDirective),
+    ))
+    @override
+    def test_mlir(self, kernel, check_directive):
+        super().test_mlir(kernel, check_directive)
+
+
+ReleaseReduceAfterStoreCheckDirective = """\
+// CHECK: %[[TOKEN0:.*]] = make_token
+// CHECK: %[[STORE:.*]] = store_view_tko weak {{.*}} token = %[[TOKEN0]]
+// CHECK: %[[RELEASE_IN:.*]] = join_tokens %[[TOKEN0]], %[[STORE]]
+// CHECK: %[[RELEASE:.*]] = multimem_reduce_view_tko release sys {{.*}} token = %[[RELEASE_IN]]
+// CHECK: multimem_reduce_view_tko relaxed sys {{.*}} token = %[[RELEASE]]
+// CHECK-SAME: inbounds = [true]
+"""
+
+MulticastBarrierCheckDirective = """\
+// CHECK: %[[TOKEN0:.*]] = make_token
+// CHECK: %[[ARRIVE:.*]] = multimem_reduce_view_tko relaxed sys {{.*}} token = %[[TOKEN0]]
+// CHECK: loop iter_values(%[[COUNTER_ARG:.*]] = %[[TOKEN0]], %[[STRONG_ARG:.*]] = %[[ARRIVE]])
+// CHECK:   %[[WAIT_IN:.*]] = join_tokens %[[COUNTER_ARG]], %[[STRONG_ARG]]
+// CHECK:   %{{.*}}, %[[WAIT:.*]] = atomic_cas_tko relaxed sys {{.*}} token=%[[WAIT_IN]]
+// CHECK:   continue %[[WAIT]], %[[WAIT]]
+"""
+
+
+class _FakeHandle:
+    def __init__(self, multicast_ptr):
+        self.multicast_ptr = multicast_ptr
+
+
+@requires_tileiras(BytecodeVersion.V_13_5)
+@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires calling convention v3")
+class TestMulticastMLIR(MLIRTestBase):
+
+    def release_reduce_after_store(X, Y, _n: int):
+        ct.store(Y, (0,), ct.full((4,), 1, Y.dtype))
+        ct.multicast_atomic_store_add(X, (ct.bid(0),), ct.full((4,), 1, X.dtype),
+                                      memory_order=ct.MemoryOrder.RELEASE,
+                                      memory_scope=ct.MemoryScope.SYS)
+        ct.multicast_atomic_store_add(X, (0,), 1, check_bounds=False)
+
+    def multicast_barrier(counter_mc, counter, world_size: int):
+        ct.multicast_atomic_store_add(counter_mc, (0,), 1)
+        while ct.atomic_cas(counter, 0, world_size, world_size,
+                            memory_order=ct.MemoryOrder.RELAXED,
+                            memory_scope=ct.MemoryScope.SYS) < world_size:
+            pass
+
+    @override
+    def compile_kernel(self, kernel):
+        x = torch.zeros(8, dtype=torch.int32, device="cuda:0")
+        with mock.patch.object(symm_mem, "rendezvous",
+                               lambda t, group: _FakeHandle(t.data_ptr())):
+            mc = ct.multicast_array_from_torch_symmetric_memory(x, "group")
+        return get_bytecode(kernel, (mc, x, 2), lambda: "sm_100",
+                            CallingConvention.cutile_python_v3())
+
+    @pytest.mark.parametrize("kernel, check_directive", make_cases(
+        (release_reduce_after_store, ReleaseReduceAfterStoreCheckDirective),
+        (multicast_barrier, MulticastBarrierCheckDirective),
     ))
     @override
     def test_mlir(self, kernel, check_directive):

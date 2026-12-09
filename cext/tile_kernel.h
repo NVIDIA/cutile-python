@@ -6,9 +6,11 @@
 
 #pragma once
 
+#include "dtype.h"
 #include "py.h"
 
 #include <cstdint>
+#include <memory>
 
 
 struct NativeLaunchSite;
@@ -56,5 +58,10 @@ enum class ConstantKind : uint8_t {
 
 std::optional<ConstantKind> classify_constant(PyObject* obj, bool kernel_arg);
 
+bool is_torch_tensor_subtype(PyTypeObject* ty);
+
+// `out_shape_and_strides` receives `ndim` dims followed by `ndim` strides (in elements)
+Status read_torch_tensor_layout(PyObject* tensor, DType* out_dtype, uint32_t* out_ndim,
+                                std::unique_ptr<int64_t[]>* out_shape_and_strides);
 
 Status tile_kernel_init(PyObject* m);

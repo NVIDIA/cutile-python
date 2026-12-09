@@ -13,6 +13,11 @@ Templates (``.. testcode:: \\n   :template: name.py``):
     It is expanded into the template (replacing ``{{body}}``) to produce the
     full executable code. Templates live in ``_templates/doctest/``.
 
+Multi-GPU examples (``:torchrun:``):
+    The complete example is a script for ``torchrun``. It is still shown as
+    written, but the doctest runs it with one process per GPU and fails if
+    any process fails.
+
 When snippet markers exist, the output uses CSS-only tabs to show a
 "Snippet" tab (default) and a "Complete example" tab.
 
@@ -247,6 +252,24 @@ def _make_code_block(code, groups=None, source_info=None, node_type=None, option
     return node
 
 
+def _torchrun_launcher(code):
+    """Code that runs *code* as a script with one ``torchrun`` process per GPU."""
+    return textwrap.dedent(f"""\
+        import subprocess, tempfile
+        import torch
+        with tempfile.NamedTemporaryFile("w", suffix=".py") as _f:
+            _f.write({code!r})
+            _f.flush()
+            _r = subprocess.run(
+                ["torchrun", "--standalone",
+                 f"--nproc-per-node={{torch.cuda.device_count()}}", _f.name],
+                capture_output=True, text=True)
+        if _r.returncode:
+            raise RuntimeError(_r.stderr)
+        print(_r.stdout, end="")
+        """)
+
+
 def _make_tabs(env, snippet_block, full_block):
     """Build a CSS-only tabbed container with Snippet and Complete blocks.
 
@@ -303,6 +326,7 @@ class SnippetTestcodeDirective(TestcodeDirective):
     option_spec = {
         **TestcodeDirective.option_spec,
         'template': directives.unchanged_required,
+        'torchrun': directives.flag,
     }
 
     def _get_groups(self):
@@ -342,6 +366,8 @@ class SnippetTestcodeDirective(TestcodeDirective):
                                       source_info=self._source_info(),
                                       node_type="testcode",
                                       options=self.options)
+        if 'torchrun' in self.options:
+            full_block['test'] = _torchrun_launcher(full)
 
         tabs = _make_tabs(env, snippet_block, full_block)
         return [tabs]

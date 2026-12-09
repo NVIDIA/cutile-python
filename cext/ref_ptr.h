@@ -139,10 +139,10 @@ public:
     }
 
     void reset() {
-        if (ptr_) {
-            reference_remove(*ptr_);
-            ptr_ = nullptr;
-        }
+        // Like Py_CLEAR, nulls the pointer before dropping the reference.
+        T* ptr = ptr_;
+        ptr_ = nullptr;
+        if (ptr) reference_remove(*ptr);
     }
 
     T* release() {

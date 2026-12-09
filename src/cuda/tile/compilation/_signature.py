@@ -215,6 +215,26 @@ class ArrayConstraint:
             object.__setattr__(self, field.name, locals()[field.name])
 
 
+@dataclass(frozen=True, init=False)
+class MulticastArrayConstraint:
+    """
+    Describes a multicast array kernel parameter: an array whose base address is backed by an NVLink
+    multicast object, so a memory operation through it reaches every GPU in the multicast group.
+
+    Args:
+        array (ArrayConstraint):
+            Layout and compile-time assumptions of the array, with the same meaning as
+            for a plain array.
+    """
+    array: ArrayConstraint
+
+    def __init__(self, array: ArrayConstraint):
+        if not isinstance(array, ArrayConstraint):
+            raise TypeError(f"Expected an ArrayConstraint for the `array` parameter,"
+                            f" got '{array}'")
+        object.__setattr__(self, "array", array)
+
+
 def _parse_alias_groups(alias_groups: Sequence[str]):
     if isinstance(alias_groups, str):
         raise TypeError("`alias_groups` cannot be a string")
@@ -365,7 +385,7 @@ class ConstantConstraint:
 
 
 ParameterConstraint: TypeAlias = (ScalarConstraint | TensorMapConstraint | ArrayConstraint
-                                  | ListConstraint
+                                  | MulticastArrayConstraint | ListConstraint
                                   | TupleConstraint | DataclassConstraint | ConstantConstraint)
 
 
@@ -553,6 +573,8 @@ def _collect_alias_groups(parameters: Sequence[ParameterConstraint]
     for p in parameters:
         if isinstance(p, ArrayConstraint):
             yield p, p.alias_groups
+        elif isinstance(p, MulticastArrayConstraint):
+            yield from _collect_alias_groups([p.array])
         elif isinstance(p, ListConstraint):
             yield p, p.alias_groups
             yield from _collect_alias_groups([p.element])
@@ -640,6 +662,11 @@ def _validate_constraint_support(constraint: ParameterConstraint, cconv: Calling
         if any(x is not None for x in constraint.shape_constant) and cconv.version < 2:
             raise ValueError(f"Static array shapes are not supported by calling convention"
                              f" {cconv.name}; version >= 2 is required")
+    elif isinstance(constraint, MulticastArrayConstraint):
+        if cconv.version < 3:
+            raise ValueError("Multicast array parameters are not supported by calling convention"
+                             f" {cconv.name}; version >= 3 is required")
+        _validate_constraint_support(constraint.array, cconv)
     elif isinstance(constraint, ListConstraint):
         _validate_constraint_support(constraint.element, cconv)
     elif isinstance(constraint, TupleConstraint):

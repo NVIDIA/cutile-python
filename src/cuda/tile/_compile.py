@@ -43,7 +43,7 @@ from cuda.tile._ir.core_ops import build_dataclass_instance, set_array_value, \
 from cuda.tile._ir.ir import TypingHooks
 from cuda.tile._ir.aggregate_support import flatten_block_parameters
 from cuda.tile._ir.ops import loosely_typed_const, tile_impl_registry, build_tuple
-from cuda.tile._ir.type import TileTy, ArrayTy, ListTy
+from cuda.tile._ir.type import TileTy, ArrayTy, ListTy, MulticastArrayTy
 from cuda.tile._ir.typing_support import get_dataclass_info
 from cuda.tile._passes.ast2hir import get_function_hir, HirMode
 from cuda.tile._passes.for_loop_return import lower_for_with_return
@@ -75,7 +75,8 @@ from cuda.tile._version import __version__ as cutile_version
 import cuda.tile._bytecode as bc
 from cuda.tile.compilation._signature import KernelSignature, ParameterConstraint, \
     ScalarConstraint, ArrayConstraint, ListConstraint, TupleConstraint, ConstantConstraint, \
-    DataclassConstraint, PointerConstraint, StreamConstraint, TensorMapConstraint
+    DataclassConstraint, PointerConstraint, StreamConstraint, TensorMapConstraint, \
+    MulticastArrayConstraint
 
 logger = logging.getLogger(__name__)
 
@@ -186,11 +187,11 @@ def _create_parameter(
 
         if annotation.array is not None and not isinstance(constraint, ArrayConstraint):
             raise _make_constraint_error("ArrayAnnotation/IndexedWithInt64 can only be applied"
-                                         " to an array or a list-of-array parameter.", path)
+                                         " to an array parameter.", path)
 
         if annotation.list is not None and not isinstance(constraint, ListConstraint):
-            raise _make_constraint_error("ArrayAnnotation/IndexedWithInt64 can only be applied"
-                                         " to an array or a list-of-array parameter.", path)
+            raise _make_constraint_error("ListAnnotation can only be applied"
+                                         " to a list-of-array parameter.", path)
 
         if annotation.scalar is not None and not isinstance(constraint, ScalarConstraint):
             raise _make_constraint_error(
@@ -262,12 +263,17 @@ def _create_parameter(
             raise _make_constraint_error(
                 "StreamConstraint is only supported for host functions.", path)
         ty = var.ctx.typing_hooks.get_stream_type()
-    elif isinstance(constraint, ArrayConstraint):
+    elif (isinstance(constraint, ArrayConstraint)
+          or (isinstance(constraint, MulticastArrayConstraint)
+              and var.ctx.typing_hooks.supports_remote_arrays())):
+        is_multicast = isinstance(constraint, MulticastArrayConstraint)
+        array_constraint = constraint.array if is_multicast else constraint
         static_shape, static_strides = _get_static_shape_and_strides(
-                constraint, annotation.array, path)
-        ty = _get_array_ty(constraint, var.ctx.typing_hooks)
+                array_constraint, annotation.array, path)
+        array_ty = _get_array_ty(array_constraint, var.ctx.typing_hooks)
+        ty = MulticastArrayTy(array_ty) if is_multicast else array_ty
         var.set_type(ty)
-        index_ty = ty.typing_hooks.get_tensor_like_type(ty.index_dtype, ())
+        index_ty = array_ty.typing_hooks.get_tensor_like_type(array_ty.index_dtype, ())
 
         def make_shape_or_stride_param(param_name: str, axis: int, kind: str):
             ret = var.ctx.make_var(f"{param_name}_{kind}{axis}")
@@ -276,11 +282,11 @@ def _create_parameter(
 
         base_ptr = var.ctx.make_var(var.name + "_ptr")
         base_ptr.set_type(var.ctx.typing_hooks.get_tensor_like_type(
-            pointer_dtype(ty.dtype, ty.memory_space), ()))
+            pointer_dtype(array_ty.dtype, array_ty.memory_space), ()))
         shape_params = tuple(
-            make_shape_or_stride_param(var.name, i, "shape") for i in range(ty.ndim))
+            make_shape_or_stride_param(var.name, i, "shape") for i in range(array_ty.ndim))
         stride_params = tuple(
-            make_shape_or_stride_param(var.name, i, "stride") for i in range(ty.ndim))
+            make_shape_or_stride_param(var.name, i, "stride") for i in range(array_ty.ndim))
 
         set_array_value(var, base_ptr,
                         replace_with_static_values(shape_params, static_shape),
@@ -433,6 +439,9 @@ def unique_path_from_func_desc(base_dir: str, desc: FunctionDesc, suffix: str, m
 class _TileTypingHooks(TypingHooks):
     def get_tensor_like_type(self, dtype: DType, shape: Sequence[int]) -> TileTy:
         return TileTy(dtype, shape)
+
+    def supports_remote_arrays(self) -> bool:
+        return True
 
 
 class _IrKeeper:

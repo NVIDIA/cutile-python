@@ -50,11 +50,13 @@ def dtype_typeid(tt: bc.TypeTable, dtype: datatype.DType) -> bc.TypeId:
 
 def tensor_view_typeid(tt: bc.TypeTable, dtype: datatype.DType,
                        shape: tuple[int | None, ...],
-                       strides: tuple[int | None, ...]) -> bc.TypeId:
+                       strides: tuple[int | None, ...],
+                       multicast: bool = False) -> bc.TypeId:
     dtype = dtype_typeid(tt, dtype)
     shape_bc = [size_to_bytecode(x) for x in shape]
     strides_bc = [size_to_bytecode(x) for x in strides]
-    return tt.tensor_view(dtype, shape_bc, strides_bc, bc.PtrAttr.Missing)
+    ptr_attr = bc.PtrAttr.Multicast if multicast else bc.PtrAttr.Missing
+    return tt.tensor_view(dtype, shape_bc, strides_bc, ptr_attr)
 
 
 def view_typeid(tt: bc.TypeTable, ty: Type, tensorview_typeid: bc.TypeId) -> bc.TypeId:

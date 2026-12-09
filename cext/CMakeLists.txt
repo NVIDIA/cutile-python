@@ -67,6 +67,7 @@ add_library(_cext_static STATIC
     memory.cpp
     py.cpp
     pynvvm.cpp
+    remote_array.cpp
     stream_buffer.cpp
     tensor_map.cpp
     tile_kernel.cpp

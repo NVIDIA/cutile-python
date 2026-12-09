@@ -287,6 +287,28 @@ Creating or mutating ordinary Python lists in |tile code| is unsupported.
 Use :py:class:`cuda.tile.ListAnnotation` to configure the element arrays'
 indexing types and static dimensions.
 
+.. _data-multicast-arrays:
+
+Multicast Arrays
+----------------
+
+A *multicast array* is a global array whose address is backed by an NVLink multicast object.
+Every GPU in a process group holds its own copy of the data, and an operation through the
+multicast array reaches every copy.
+
+Multicast arrays are created by the host from a |PyTorch| symmetric memory tensor with
+:py:func:`cuda.tile.multicast_array_from_torch_symmetric_memory` and passed to the kernel as
+arguments.
+
+In |tile code|, a multicast array has a dtype, shape, and strides like an array.
+It cannot be used where a non-multicast array is expected, for example by
+:py:func:`cuda.tile.load` or :py:func:`cuda.tile.store`.
+
+.. autoclass:: cuda.tile.MulticastArray()
+   :members:
+
+.. autofunction:: cuda.tile.multicast_array_from_torch_symmetric_memory
+
 .. _data-rounding-modes:
 
 Rounding Modes

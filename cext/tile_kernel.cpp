@@ -17,6 +17,7 @@
 #include "ref_ptr.h"
 #include "stream_buffer.h"
 #include "tensor_map.h"
+#include "value.h"
 #include "vec.h"
 
 #include <cuda.h>
@@ -114,7 +115,7 @@ namespace { struct ImportedTypeChecker {
     }
 }; }
 
-static bool is_torch_tensor_subtype(PyTypeObject* ty) {
+bool is_torch_tensor_subtype(PyTypeObject* ty) {
     static ImportedTypeChecker checker;
     return checker.is_subtype_of(ty, g_torch_pyunicode, nullptr, "Tensor");
 }
@@ -588,6 +589,7 @@ struct ParameterKind {
         ConstantNone,
         IdentityConstant,  // constant that can be compared via object identity, e.g. an Enum value
         Array,
+        MulticastArray,  // Same launch-time representation and constants as Array
         Pointer,
         Stream,
         TensorMap,
@@ -638,6 +640,8 @@ enum class PythonArgKind : uint8_t {
     CudaArray,
     // Internal fake array used when creating a compiled-host native launch site.
     FakeArray,
+    // cuda.tile.MulticastArray
+    MulticastArray,
     // Internal fake pointer used when creating a compiled-host native launch site.
     FakePointer,
     // A CUDA stream wrapper supported by parse_stream().
@@ -682,6 +686,7 @@ static ParameterKind::Category param_category_from_pyarg_kind(PythonArgKind k) {
     case PythonArgKind::DlpackArray: return ParameterKind::Array;
     case PythonArgKind::CudaArray: return ParameterKind::Array;
     case PythonArgKind::FakeArray: return ParameterKind::Array;
+    case PythonArgKind::MulticastArray: return ParameterKind::MulticastArray;
     case PythonArgKind::FakePointer: return ParameterKind::Pointer;
     case PythonArgKind::Stream: return ParameterKind::Stream;
     case PythonArgKind::TensorMap: return ParameterKind::TensorMap;
@@ -979,6 +984,9 @@ static std::optional<PythonArgKind> classify_nonconstant_arg(PyObject* arg) {
 
     if (PyList_Check(arg))
         return PythonArgKind::PyList;
+
+    if (Py_IS_TYPE(arg, &MulticastArray::pytype))
+        return PythonArgKind::MulticastArray;
 
     if (is_torch_tensor_subtype(Py_TYPE(arg))) {
         // Calling torch._C._to_dlpack(arg) is much faster than calling arg.__dlpack__()
@@ -2016,27 +2024,53 @@ static Result<ArrayRepr> arrayrepr_torch_tensor_dlpack(PyObject* pyobj, unsigned
     return arrayrepr_dlpack_common(dlpack_capsule.get(), index_bitwidth, arena);
 }
 
-static Result<ArrayRepr> arrayrepr_dlpack(PyObject* pyobj, unsigned index_bitwidth,
-                                          Arena& arena) {
+static PyPtr call_dlpack_method(PyObject* pyobj) {
     PyPtr dlpack_method = steal(PyObject_GetAttr(pyobj, g___dlpack___pyunicode));
-    if (!dlpack_method) return ErrorRaised;
+    if (!dlpack_method) return {};
 
     PyPtr empty_args = steal(PyTuple_New(0));
-    if (!empty_args) return ErrorRaised;
+    if (!empty_args) return {};
 
     PyPtr kwargs = steal(PyDict_New());
-    if (!kwargs) return ErrorRaised;
+    if (!kwargs) return {};
 
     // stream -1 signals "producer must not perform any synchronization"
     PyPtr stream_value = steal(PyLong_FromLong(-1));
-    if (!stream_value) return ErrorRaised;
+    if (!stream_value) return {};
     PyDict_SetItemString(kwargs.get(), "stream", stream_value.get());
 
-    PyPtr dlpack_capsule = steal(PyObject_Call(
-                dlpack_method.get(), empty_args.get(), kwargs.get()));
+    return steal(PyObject_Call(dlpack_method.get(), empty_args.get(), kwargs.get()));
+}
+
+static Result<ArrayRepr> arrayrepr_dlpack(PyObject* pyobj, unsigned index_bitwidth,
+                                          Arena& arena) {
+    PyPtr dlpack_capsule = call_dlpack_method(pyobj);
     if (!dlpack_capsule) return ErrorRaised;
 
     return arrayrepr_dlpack_common(dlpack_capsule.get(), index_bitwidth, arena);
+}
+
+Status read_torch_tensor_layout(PyObject* tensor, DType* out_dtype, uint32_t* out_ndim,
+                                std::unique_ptr<int64_t[]>* out_shape_and_strides) {
+    PyObject* to_dlpack = try_get_torch_to_dlpack_func();
+    PyPtr dlpack_capsule = to_dlpack ? steal(PyObject_CallOneArg(to_dlpack, tensor))
+                                     : call_dlpack_method(tensor);
+    if (!dlpack_capsule) return ErrorRaised;
+    Arena arena;
+    Result<ArrayRepr> ar = arrayrepr_dlpack_common(dlpack_capsule.get(), 64, arena);
+    if (!ar.is_ok()) return ErrorRaised;
+
+    uint32_t ndim = ar->arrty.ndim;
+    // The array repr is the base pointer, then the shape, then the strides
+    const Word* words = arena.data() + ar->repr + 1;
+    auto shape_and_strides = std::make_unique<int64_t[]>(2 * ndim);
+    for (size_t i = 0; i < 2 * ndim; ++i)
+        shape_and_strides[i] = words[i].i64;
+
+    *out_dtype = ar->arrty.dtype;
+    *out_ndim = ndim;
+    *out_shape_and_strides = std::move(shape_and_strides);
+    return OK;
 }
 
 
@@ -2048,6 +2082,16 @@ struct ArrayAnnotation {
     unsigned index_bitwidth = 32;
     Vec<int64_t> static_shape_dims; // array shape dims specialized to launch-time values.
     Vec<int64_t> static_stride_dims; // array stride dims specialized to launch-time values.
+
+    bool operator== (const ArrayAnnotation& other) const {
+        return index_bitwidth == other.index_bitwidth
+            && static_shape_dims == other.static_shape_dims
+            && static_stride_dims == other.static_stride_dims;
+    }
+
+    bool operator!= (const ArrayAnnotation& other) const {
+        return !(*this == other);
+    }
 };
 
 struct ListAnnotation {
@@ -2083,6 +2127,58 @@ static Status extract_array(const DriverApi* driver, PyObject* pyobj,
                             const ArrayAnnotation& array_ann,
                             LaunchHelper& helper) {
     Result<ArrayRepr> ar = F(pyobj, array_ann.index_bitwidth, helper.arena);
+    if (!ar.is_ok()) return ErrorRaised;
+    return extract_array_repr(driver, *ar, array_ann, helper);
+}
+
+
+static Status check_multicast_supported(const DriverApi* driver, CUdevice device) {
+    // TODO: cache the result, similarly to get_device_compute_capability()
+    int supported = 0;
+    CUresult res = driver->cuDeviceGetAttribute(
+            &supported, CU_DEVICE_ATTRIBUTE_MULTICAST_SUPPORTED, device);
+    if (res != CUDA_SUCCESS) {
+        return raise(PyExc_RuntimeError, "Failed to query multicast support of device ",
+                     static_cast<int>(device), ": ", get_cuda_error(driver, res));
+    }
+    if (!supported)
+        return raise(PyExc_RuntimeError, "Device ", static_cast<int>(device),
+                     " does not support multicast");
+    return OK;
+}
+
+static Result<ArrayRepr> arrayrepr_multicast_array(PyObject* pyobj, Arena& arena) {
+    const ArrayBase* array = reinterpret_cast<ArrayBase*>(pyobj);
+    if (array->is_symbolic)
+        return raise(PyExc_TypeError, "A symbolic MulticastArray cannot be a kernel argument");
+
+    size_t ndim = array->ndim();
+    const int64_t* shape = array->concrete_shape();
+    const int64_t* strides = array->concrete_strides();
+    ArenaOffset repr_offset = arena_alloc_words(arena, 1 + 2 * ndim);
+    arena[repr_offset].device_ptr = array->conc.base_pointer;
+    for (size_t i = 0; i < ndim; ++i) {
+        if (!validate_array_index_value(shape[i], 32, "shape is too big"))
+            return ErrorRaised;
+        if (!validate_array_index_value(strides[i], 32, "stride is too big"))
+            return ErrorRaised;
+        arena[repr_offset + 1 + i].i64 = shape[i];
+        arena[repr_offset + 1 + ndim + i].i64 = strides[i];
+    }
+    return ArrayRepr{
+        .arrty = {
+            .dtype = array->dtype(),
+            .ndim = ndim,
+        },
+        .repr = repr_offset,
+    };
+}
+
+static Status extract_multicast_array(const DriverApi* driver, PyObject* pyobj,
+                                      const ArrayAnnotation& array_ann,
+                                      LaunchHelper& helper) {
+    helper.has_multicast_array = true;
+    Result<ArrayRepr> ar = arrayrepr_multicast_array(pyobj, helper.arena);
     if (!ar.is_ok()) return ErrorRaised;
     return extract_array_repr(driver, *ar, array_ann, helper);
 }
@@ -2698,6 +2794,8 @@ static Status extract_arg(const DriverApi* driver, PyObject* obj, PythonArgKind 
         return extract_array<arrayrepr_cuda_array_iface>(driver, obj, annotation->array, helper);
     case PythonArgKind::FakeArray:
         return extract_array<arrayrepr_fake_array>(driver, obj, annotation->array, helper);
+    case PythonArgKind::MulticastArray:
+        return extract_multicast_array(driver, obj, annotation->array, helper);
     case PythonArgKind::FakePointer:
         return extract_fake_pointer(obj, helper);
     case PythonArgKind::Stream:
@@ -2726,6 +2824,7 @@ static void reset_extracted_arguments(LaunchHelper& helper) {
     helper.constants.clear();
     helper.identity_constants.clear();
     helper.has_tensor_map = false;
+    helper.has_multicast_array = false;
 }
 
 static Status extract_cuda_args(const DriverApi* driver,
@@ -2783,6 +2882,34 @@ static PyPtr parse_stream_constraint(CallConvVersion* minimum_cconv) {
 }
 
 
+static PyPtr parse_multicast_array_constraint(ConstantCursor& cursor,
+                                              const ArrayAnnotation& annotation,
+                                              CallConvVersion* minimum_cconv) {
+#ifdef ENABLE_CCONV_V3
+    require_min_cconv(minimum_cconv, CallConvVersion::CutilePython_V3);
+    PyPtr array = parse_array_constraint(cursor,
+                                         annotation.index_bitwidth,
+                                         annotation.static_shape_dims,
+                                         annotation.static_stride_dims,
+                                         minimum_cconv);
+    if (!array) return {};
+
+    PyObject* signature_module = get_signature_module();
+    if (!signature_module) return {};
+    PyPtr constraint_class = getattr(signature_module, "MulticastArrayConstraint");
+    if (!constraint_class) return {};
+    return steal(PyObject_CallOneArg(constraint_class.get(), array.get()));
+#else
+    (void)cursor;
+    (void)annotation;
+    (void)minimum_cconv;
+    raise(PyExc_NotImplementedError,
+          "multicast array arguments require calling convention version 3");
+    return {};
+#endif
+}
+
+
 static PyPtr parse_element_constraint(
         ConstantCursor& cursor,
         ParameterKind::Category category,
@@ -2806,6 +2933,8 @@ static PyPtr parse_element_constraint(
                                       annotation.array.static_shape_dims,
                                       annotation.array.static_stride_dims,
                                       minimum_cconv);
+    case ParameterKind::MulticastArray:
+        return parse_multicast_array_constraint(cursor, annotation.array, minimum_cconv);
     case ParameterKind::Pointer:
         return parse_pointer_constraint(cursor, minimum_cconv);
     case ParameterKind::Stream:
@@ -3984,6 +4113,10 @@ static Result<PreparedLaunch> prepare_launch_with_extracted_args(
                      get_cuda_error(driver, dev_res));
     }
 
+    // The launch device must support multicast.
+    if (helper->has_multicast_array && !check_multicast_supported(driver, dev))
+        return ErrorRaised;
+
     Result<ComputeCapability> compute_capability = get_device_compute_capability(driver, dev);
     if (!compute_capability.is_ok()) return ErrorRaised;
 
@@ -4209,6 +4342,9 @@ static Result<NativeArgument> parse_native_leaf_argument(
         return parse_native_identity_constant_argument(cursor, identity_constants);
     case ParameterKind::Array:
         return parse_native_array_argument(cursor, annotation);
+    case ParameterKind::MulticastArray:
+        return raise(PyExc_TypeError,
+                     "kernel launch with a MulticastArray is not supported in compiled host code");
     case ParameterKind::Pointer:
         return parse_native_pointer_argument(cursor);
     case ParameterKind::Stream:
@@ -4408,6 +4544,7 @@ static Status extract_native_scalar(
     case ParameterKind::Pointer:
     case ParameterKind::Stream:
     case ParameterKind::Array:
+    case ParameterKind::MulticastArray:
     case ParameterKind::TensorMap:
     case ParameterKind::List:
     case ParameterKind::AggregateBegin:
@@ -4518,6 +4655,7 @@ static Status extract_native_launch_arguments(
             break;
         case ParameterKind::ConstantNone:
             break;
+        case ParameterKind::MulticastArray:
         case ParameterKind::List:
         case ParameterKind::AggregateBegin:
         case ParameterKind::AggregateEnd:

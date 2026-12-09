@@ -15,7 +15,7 @@ from cuda.tile._ir.ir import Block, IRContext, Var, Operation, MemoryEffect
 from cuda.tile._ir.control_flow_ops import Break, Continue, EndBranch, IfElse, Loop
 from cuda.tile._ir.ops import (
     JoinTokens, MakeToken,
-    TileAtomicCAS, TileAtomicRMW, LoadPointer, TileAtomicRedView,
+    TileAtomicCAS, TileAtomicRMW, LoadPointer, TileAtomicRedView, MultimemReduce,
     TileLoad, StorePointer,
     TileStore, TileAssert, TilePrintf, GridDependencyControlWait,
     GridDependencyControlLaunchDependents,
@@ -159,40 +159,40 @@ def _get_input_var(op: Operation):
                                 f"expected 'view' or 'pointer' operand")
 
 
-def _get_block_memory_effects(block: Block,
-                              dataflow_result: DataflowResult,
-                              block_memory_effects: Dict[Block, MemoryEffects]):
+def _get_op_memory_effects(op: Operation, dataflow_result: DataflowResult) -> MemoryEffects:
     from cuda.tile._preview_loader import get_preview_foreign_call_type
     preview_foreign_call_type = get_preview_foreign_call_type()
 
-    def get_memory_effects(cur_op):
-        effect = cur_op.memory_effect
-        if effect == MemoryEffect.NONE or isinstance(cur_op, TileAssert):
-            return EMPTY_MEMORY_EFFECTS
+    effect = op.memory_effect
+    if effect == MemoryEffect.NONE or isinstance(op, TileAssert):
+        return EMPTY_MEMORY_EFFECTS
 
-        if isinstance(cur_op, TilePrintf):
-            return MemoryEffects(OrderedDict([(ALIAS_UNIVERSE, effect)]), False, False)
+    if isinstance(op, TilePrintf):
+        return MemoryEffects(OrderedDict([(ALIAS_UNIVERSE, effect)]), False, False)
 
-        if isinstance(cur_op, GridDependencyControlWait):
-            return MemoryEffects(OrderedDict([(ALIAS_UNIVERSE, MemoryEffect.STORE)]), True, False)
+    if isinstance(op, GridDependencyControlWait):
+        return MemoryEffects(OrderedDict([(ALIAS_UNIVERSE, MemoryEffect.STORE)]), True, False)
 
-        if isinstance(cur_op, GridDependencyControlLaunchDependents):
-            return MemoryEffects(OrderedDict([(ALIAS_UNIVERSE, MemoryEffect.STORE)]), False, False)
+    if isinstance(op, GridDependencyControlLaunchDependents):
+        return MemoryEffects(OrderedDict([(ALIAS_UNIVERSE, MemoryEffect.STORE)]), False, False)
 
-        if (preview_foreign_call_type is not None
-                and isinstance(cur_op, preview_foreign_call_type)):
-            return MemoryEffects(OrderedDict([(ALIAS_UNIVERSE, MemoryEffect.STORE)]), True, False)
+    if preview_foreign_call_type is not None and isinstance(op, preview_foreign_call_type):
+        return MemoryEffects(OrderedDict([(ALIAS_UNIVERSE, MemoryEffect.STORE)]), True, False)
 
-        has_acquire_order = False
-        if hasattr(cur_op, "memory_order"):
-            has_acquire_order = memory_order_has_acquire(cur_op.memory_order)
+    has_acquire_order = False
+    if hasattr(op, "memory_order"):
+        has_acquire_order = memory_order_has_acquire(op.memory_order)
 
-        return MemoryEffects({dataflow_result[_get_input_var(cur_op).name].alias_set: effect},
-                             has_acquire_order, _is_strong_op(cur_op))
+    return MemoryEffects({dataflow_result[_get_input_var(op).name].alias_set: effect},
+                         has_acquire_order, _is_strong_op(op))
 
+
+def _get_block_memory_effects(block: Block,
+                              dataflow_result: DataflowResult,
+                              block_memory_effects: Dict[Block, MemoryEffects]):
     blk_mem_effects = EMPTY_MEMORY_EFFECTS
     for op in block.operations:
-        blk_mem_effects = blk_mem_effects | get_memory_effects(op)
+        blk_mem_effects = blk_mem_effects | _get_op_memory_effects(op, dataflow_result)
         # Include nested blocks' memory effects in parent block
         for nested_block in op.nested_blocks:
             _get_block_memory_effects(nested_block, dataflow_result, block_memory_effects)
@@ -274,7 +274,8 @@ def _to_token_order_in_block(block: Block,
             if _is_strong_op(op):
                 token_map[STRONG_TOKEN_KEY] = result_tok
 
-        elif isinstance(op, (TileAtomicCAS, TileAtomicRMW, TileAtomicRedView)):
+        elif isinstance(op, (TileAtomicCAS, TileAtomicRMW, TileAtomicRedView,
+                             MultimemReduce)):
             alias_set = context.dataflow_result[_get_input_var(op).name].alias_set
             last_op_key = _last_op_key(alias_set)
             last_store_key = _last_store_key(alias_set)
@@ -284,7 +285,7 @@ def _to_token_order_in_block(block: Block,
             if maybe_input_tok_join_op:
                 operations.append(maybe_input_tok_join_op)
 
-            if isinstance(op, TileAtomicRedView):
+            if isinstance(op, (TileAtomicRedView, MultimemReduce)):
                 [result_tok] = op.result_vars
             else:
                 _, result_tok = op.result_vars
@@ -580,9 +581,9 @@ def _get_parallel_stores(
 
     alias_set_to_mem_ops = defaultdict(list)
     for op in loop_op.body.operations:
-        if isinstance(op, (TileLoad, StorePointer, LoadPointer, TileStore,
-                           TileAtomicCAS, TileAtomicRMW, TileAtomicRedView)):
-            alias_set = context.dataflow_result[_get_input_var(op).name].alias_set
+        # A single op has at most one alias set; the early return above makes it a
+        # single-array set.
+        for alias_set, _ in _get_op_memory_effects(op, context.dataflow_result).items():
             alias_set_to_mem_ops[alias_set].append(op)
 
     tile_store_candidates = set()

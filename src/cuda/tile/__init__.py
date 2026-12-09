@@ -65,6 +65,7 @@ from cuda.tile._stub import (
     ConstantAnnotation,
     IndexedWithInt64,
     ListAnnotation,
+    MulticastArray,
     Scalar,
     ScalarInt64,
     Slice,
@@ -134,6 +135,8 @@ from cuda.tile._stub import (
     mma_scaled,
     mod,
     mul,
+    multicast_array_from_torch_symmetric_memory,
+    multicast_atomic_store_add,
     negative,
     isnan,
     not_equal,
@@ -189,6 +192,7 @@ import cuda.tile.compilation as compilation
 
 __all__ = [
     "launch",
+    "MulticastArray",
 
     "ByTarget",
 
@@ -309,6 +313,8 @@ __all__ = [
     "mma_scaled",
     "mod",
     "mul",
+    "multicast_array_from_torch_symmetric_memory",
+    "multicast_atomic_store_add",
     "negative",
     "isnan",
     "not_equal",

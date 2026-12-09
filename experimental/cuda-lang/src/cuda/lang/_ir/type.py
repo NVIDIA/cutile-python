@@ -235,6 +235,10 @@ class LangTypingHooks(TypingHooks):
             return HostEntryTy()
         return None
 
+    @override
+    def supports_remote_arrays(self) -> bool:
+        return False
+
 
 def type_bitwidth(x: Type):
     match x:

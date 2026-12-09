@@ -18,6 +18,7 @@ from cuda.tile.compilation import (
 # FIXME: import from `cuda.tile.compilation` when cconv_v3_enabled() guard is removed
 from cuda.tile.compilation._signature import (
     DataclassConstraint,
+    MulticastArrayConstraint,
     PointerConstraint,
     StreamConstraint,
 )
@@ -285,6 +286,16 @@ def test_name_mangling_cutile_python_v2(parameters, expected_suffix):
     assert demangled_name == func_name
 
 
+@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
+@pytest.mark.parametrize("suffix, match", [
+    pytest.param("AmSi32", "Expected ndim integer", id="non_array"),
+    pytest.param("Am1f32", "version >= 3", id="cconv_v2"),
+])
+def test_demangle_multicast_array_raises(suffix, match):
+    with pytest.raises(ValueError, match=match):
+        demangle_kernel_name("my_kernel_Kt2_" + suffix)
+
+
 def test_demangle_tuple_with_v1_raises():
     symbol = "my_kernel_Kt1_T1Si32"
     with pytest.raises(ValueError, match="version >= 2"):
@@ -481,6 +492,28 @@ class MyEnum(Enum):
         ["Hello", "world!"],
         "_Cs_Hello_z_Cs_world_21_z",
         id="string_constant",
+    ),
+
+    pytest.param(
+        [MulticastArrayConstraint(_SIMPLE_2D)],
+        "_Am2f32_3l0",
+        id="multicast_array",
+    ),
+
+    pytest.param(
+        [MulticastArrayConstraint(
+            ArrayConstraint(int32, 1, index_dtype=int64, stride_lower_bound_incl=None,
+                            alias_groups=("group0",), may_alias_internally=False)),
+         ArrayConstraint(int32, 1, index_dtype=int32, stride_lower_bound_incl=None,
+                         alias_groups=("group0",), may_alias_internally=False)],
+        "_Am1i32_g0w_A1i32_g0",
+        id="multicast_array_alias_group",
+    ),
+
+    pytest.param(
+        [TupleConstraint([MulticastArrayConstraint(_SIMPLE_2D), ScalarConstraint(int32)])],
+        "_T2Am2f32_3l0Si32",
+        id="tuple_with_multicast_array",
     ),
 ] if cconv_v3_enabled() else [])
 @pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")

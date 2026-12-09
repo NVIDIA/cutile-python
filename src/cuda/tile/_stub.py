@@ -12,8 +12,10 @@ from typing import Annotated, Any, TypeVar, Union, Literal, Optional, Protocol, 
 from cuda.tile._memory_model import MemoryOrder, MemoryScope
 from cuda.tile._execution import function, stub, tile_stub
 from cuda.tile._datatype import DType, int32, int64
-from cuda.tile._cext import Tile, _binary_wrapping_arithmetic_tensorlike
+from cuda.tile._cext import (Tile, _binary_wrapping_arithmetic_tensorlike,
+                             _multicast_array_from_torch_symmetric_memory)
 from cuda.tile._cext import _TileArray as Array
+from cuda.tile._cext import MulticastArray
 from cuda.tile._numeric_semantics import RoundingMode, PaddingMode
 
 
@@ -135,6 +137,22 @@ Scalar = int | float | ScalarProtocol
 
 Shape = Union[int, tuple[int, ...]]
 Order = Union[tuple[int, ...], Literal['C'], Literal['F']]
+
+
+def multicast_array_from_torch_symmetric_memory(tensor, group) -> MulticastArray:
+    """Creates a multicast array over a PyTorch symmetric memory tensor. Host only.
+
+    The tensor must have been allocated with `torch.distributed._symmetric_memory.empty()`.
+    The multicast array has the tensor's dtype, shape, and strides.
+
+    Args:
+        tensor (torch.Tensor): A rendezvoused symmetric memory tensor.
+        group (str): Name of the process group whose ranks share the multicast mapping.
+
+    Returns:
+        MulticastArray:
+    """
+    return _multicast_array_from_torch_symmetric_memory(tensor, group)
 
 
 def _doc_raw_array_memory_atomic_rmw_op(f):
@@ -1168,6 +1186,68 @@ def store(array: Array, /,
         - :py:func:`load`
         - :py:func:`scatter`
         - |Tile space|
+    """
+
+
+@tile_stub
+def multicast_atomic_store_add(array: MulticastArray, index: Shape, update: TileOrScalar, /, *,
+                               check_bounds: Constant[bool] = True,
+                               memory_order: MemoryOrder = MemoryOrder.RELAXED,
+                               memory_scope: MemoryScope = MemoryScope.SYS) -> None:
+    """Atomically adds `update` to every GPU's copy of the multicast `array` at the given
+    tile `index`.
+
+    If `update`'s dtype differs from the array's dtype, an implicit cast is performed.
+
+    This function does not return a value.
+
+    For each individual element, the operation is performed atomically,
+    but the operation as a whole is not atomic, and the order of individual
+    writes is unspecified.
+
+    The |tile space| is the result of partitioning `array` into tiles of `update`'s shape.
+    `update`'s rank must match the array's, unless it is a scalar or 0d tile.
+
+    For a tile that partially extends beyond the array boundaries,
+    out-of-bound elements are ignored.
+    If the tile lies entirely outside the array, the behavior is undefined.
+
+    Args:
+        array (MulticastArray): The multicast array to add to.
+        index (tuple[int,...]): An index in the |tile space| of ``array``.
+        update (Tile): The update values.
+        check_bounds (const bool): Whether to bounds-check the tile against the array boundaries.
+        memory_order (MemoryOrder): ``RELAXED`` or ``RELEASE``.
+        memory_scope (MemoryScope): ``DEVICE`` or ``SYS``.
+
+    Examples:
+
+    Every rank adds its rank + 1 to the whole array, so every rank's copy ends up
+    holding the sum:
+
+    .. testcode::
+        :template: torchrun.py
+        :torchrun:
+        :skipif: not supports_multicast_ops()
+
+        @ct.kernel
+        def add(X, value, TILE: ct.Constant[int]):
+            ct.multicast_atomic_store_add(X, (ct.bid(0),), ct.full((TILE,), value, X.dtype))
+
+        group = dist.group.WORLD
+        x = symm_mem.empty(16, dtype=torch.float32, device="cuda")
+        symm_mem.rendezvous(x, group)
+        x.zero_()
+        torch.cuda.synchronize()
+        dist.barrier()  # Every copy is zero before any rank adds to it.
+
+        X = ct.multicast_array_from_torch_symmetric_memory(x, group.group_name)
+        ct.launch(torch.cuda.current_stream(), (4,), add, (X, dist.get_rank() + 1, 4))
+        torch.cuda.synchronize()
+        dist.barrier()  # Every rank's adds have landed.
+
+        n = dist.get_world_size()
+        torch.testing.assert_close(x, torch.full_like(x, n * (n + 1) / 2))
     """
 
 

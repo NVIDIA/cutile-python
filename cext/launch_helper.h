@@ -50,6 +50,7 @@ struct LaunchHelper {
     CUcontext cuda_context;
     bool can_specialize_for_shape = true;
     bool has_tensor_map = false;
+    bool has_multicast_array = false;
     LaunchHelper* next_free;
 
     LaunchHelper()

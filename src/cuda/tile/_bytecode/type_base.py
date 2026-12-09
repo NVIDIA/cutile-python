@@ -25,7 +25,9 @@ class PaddingValue(enum.Enum):
 
 class PtrAttr(enum.Enum):
     Missing = b""
-    Default = b"\x00"
+    Default = b"\x00"    # since 13.4
+    Unicast = b"\x01"    # since 13.5
+    Multicast = b"\x02"  # since 13.5
 
 
 def encode_typeid(type_id: TypeId, buf: bytearray):

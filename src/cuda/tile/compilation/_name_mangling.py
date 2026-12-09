@@ -10,7 +10,8 @@ from typing import Sequence, Protocol, Iterable, Any, TypeVar
 
 from ._signature import ArrayConstraint, ParameterConstraint, ListConstraint, TupleConstraint, \
     ScalarConstraint, KernelSignature, _collect_alias_groups, ConstantConstraint, \
-    DataclassConstraint, PointerConstraint, StreamConstraint, TensorMapConstraint
+    DataclassConstraint, PointerConstraint, StreamConstraint, TensorMapConstraint, \
+    MulticastArrayConstraint
 from cuda.tile._datatype import DType, bool_, uint8, uint16, uint32, uint64, int64, int32, int16, \
     int8, float16, float32, float64, bfloat16, float8_e4m3fn, float8_e5m2, float8_e8m0fnu, \
     tfloat32
@@ -192,6 +193,8 @@ def _mangle_constraint(p: ParameterConstraint, alias_group_map: dict[str, int],
                        collected_globals: _CollectedGlobals) -> str:
     if isinstance(p, ArrayConstraint):
         return "A" + _mangle_array_constraint(p, alias_group_map)
+    elif isinstance(p, MulticastArrayConstraint):
+        return "Am" + _mangle_array_constraint(p.array, alias_group_map)
     elif isinstance(p, ListConstraint):
         assert isinstance(p.element, ArrayConstraint)
         return "L" + _mangle_list_constraint(p, alias_group_map, collected_globals)
@@ -239,7 +242,10 @@ def _demangle_constraint(cursor: _Cursor,
     c = cursor.expect("[A-BD-Z]|C[a-z0-9]+_",
                       "Expected a constraint starting with a capital letter")
     if c == "A":
-        return _demangle_array_constraint(cursor, alias_group_demangler)
+        # "Am" is a multicast array; a plain array continues with its ndim
+        multicast = cconv_v3_enabled() and cursor.read("m") is not None
+        array = _demangle_array_constraint(cursor, alias_group_demangler)
+        return MulticastArrayConstraint(array) if multicast else array
     elif c == "L":
         return _demangle_list_constraint(cursor, alias_group_demangler, allowed_globals)
     elif c == "T":

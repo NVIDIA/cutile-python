@@ -25,7 +25,8 @@ from cuda.tile._ir.ops import GetArrayListItem, \
     MakeGatherScatterView
 from cuda.tile._ir.control_flow_ops import Loop, IfElse, Continue, Break
 from cuda.tile.compilation._signature import ParameterConstraint, \
-    ArrayConstraint, ListConstraint, TupleConstraint, ScalarConstraint, PointerConstraint
+    ArrayConstraint, ListConstraint, ScalarConstraint, PointerConstraint, \
+    MulticastArrayConstraint
 
 
 ALIAS_UNIVERSE = -1
@@ -67,8 +68,14 @@ class DataflowResult:
 
 
 def _register_leaf_param(
-        state, constraint: ArrayConstraint | ScalarConstraint | PointerConstraint,
+        state,
+        constraint: (ArrayConstraint | MulticastArrayConstraint
+                     | ScalarConstraint | PointerConstraint),
         vars, alias_set_mapper):
+    if isinstance(constraint, MulticastArrayConstraint):
+        # Same predicates as a plain array.
+        constraint = constraint.array
+
     if isinstance(constraint, ArrayConstraint):
         predicates = _get_array_predicates(constraint, alias_set_mapper)
         for var, pred in zip(vars, predicates, strict=True):
@@ -79,37 +86,14 @@ def _register_leaf_param(
         state.set_always_true(var)
 
 
-def _register_tuple_params(state, constraint: TupleConstraint, flat_params, offset: int,
-                           alias_set_mapper) -> int:
-    for item in constraint.items:
-        if isinstance(item, (ArrayConstraint, ScalarConstraint, PointerConstraint)):
-            n = 1 + 2 * item.ndim if isinstance(item, ArrayConstraint) else 1
-            _register_leaf_param(state, item, flat_params[offset:offset + n], alias_set_mapper)
-            offset += n
-        elif isinstance(item, TupleConstraint):
-            offset = _register_tuple_params(state, item, flat_params, offset, alias_set_mapper)
-        elif isinstance(item, ListConstraint):
-            assert isinstance(item.element, ArrayConstraint)
-            base_ptr, size_var = flat_params[offset], flat_params[offset + 1]
-            state.tracker.update(base_ptr,
-                                 DataPredicate(alias_set=alias_set_mapper(item.alias_groups),
-                                               div_by=1,
-                                               may_alias_internally=item.elements_may_alias))
-            elt_predicates = _get_array_predicates(item.element, alias_set_mapper)
-            state.list_array_tracker.update(base_ptr,
-                                            _AggregatePredicate(dict(enumerate(elt_predicates))))
-            state.set_always_true(size_var)
-            offset += 2
-    return offset
-
-
 def dataflow_analysis(root_block: Block,
                       parameter_constraints: Sequence[tuple[tuple[Var, ...], ParameterConstraint]]
                       ) -> DataflowResult:
     state = _State(_Tracker(), _Tracker())
     alias_set_mapper = _AliasSetMapper()
     for flat_params, constraint in parameter_constraints:
-        if isinstance(constraint, (ArrayConstraint, ScalarConstraint, PointerConstraint)):
+        if isinstance(constraint, (ArrayConstraint, MulticastArrayConstraint,
+                                   ScalarConstraint, PointerConstraint)):
             _register_leaf_param(state, constraint, flat_params, alias_set_mapper)
         elif isinstance(constraint, ListConstraint):
             assert isinstance(constraint.element, ArrayConstraint)
@@ -123,8 +107,6 @@ def dataflow_analysis(root_block: Block,
             agg_pred = _AggregatePredicate(dict(enumerate(elt_predicates)))
             state.list_array_tracker.update(base_ptr, agg_pred)
             state.set_always_true(size_var)
-        elif isinstance(constraint, TupleConstraint):
-            _register_tuple_params(state, constraint, flat_params, 0, alias_set_mapper)
         else:
             assert False
 

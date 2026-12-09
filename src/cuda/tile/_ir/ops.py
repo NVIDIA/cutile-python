@@ -45,7 +45,8 @@ from .op_impl import (
     require_signed_integer_0d_tile_type, require_signed_integer_scalar_type,
     require_tile_type, require_foreign_pointer_type, normalize_axis, require_dtype_spec,
     require_constant_bool, require_optional_constant_enum,
-    require_constant_str, require_array_type, require_tiled_view_type, require_tuple_type,
+    require_constant_str, require_array_type, require_multicast_array_type,
+    require_tiled_view_type, require_tuple_type,
     require_list_type, require_0d_tile_type,
     require_index_or_index_tuple_type, require_constant_shape, require_constant_axis_order,
     require_constant_enum, require_optional_constant_int, require_optional_constant_bool,
@@ -63,7 +64,7 @@ from .ops_utils import (
 from .type import (
     PartitionViewTy, StridedViewTy, GatherScatterViewTy, TupleTy, TileTy, ArrayTy,
     ListTy, Type, TensorLikeTy, LooselyTypedScalar, TokenTy, TiledViewTy,
-    RawArrayMemoryTy, IndexSliceTy, var2sym,
+    RawArrayMemoryTy, IndexSliceTy, var2sym, MulticastArrayTy,
 )
 from cuda.tile._datatype import (
     DType, is_integral, is_float, is_signed, is_boolean, PointerInfo,
@@ -457,21 +458,25 @@ def isnan_impl(x: Var) -> Var:
 # ===========================================================================================
 
 @array_impl_registry.impl(getattr, overload=(ArrayTy, "dtype"))
+@impl(getattr, overload=(MulticastArrayTy, "dtype"))
 def getattr_array_dtype_impl(object: Var, name: Var):
     return loosely_typed_const(object.get_type().dtype)
 
 
 @array_impl_registry.impl(getattr, overload=(ArrayTy, "ndim"))
+@impl(getattr, overload=(MulticastArrayTy, "ndim"))
 def getattr_array_ndim_impl(object: Var, name: Var):
     return loosely_typed_const(object.get_type().ndim)
 
 
 @array_impl_registry.impl(getattr, overload=(ArrayTy, "shape"))
+@impl(getattr, overload=(MulticastArrayTy, "shape"))
 def getattr_array_shape_impl(object: Var, name: Var):
     return build_tuple(object.get_aggregate().shape)
 
 
 @array_impl_registry.impl(getattr, overload=(ArrayTy, "strides"))
+@impl(getattr, overload=(MulticastArrayTy, "strides"))
 def getattr_array_strides_impl(object: Var, name: Var):
     return build_tuple(object.get_aggregate().strides)
 
@@ -691,6 +696,7 @@ def _lower_tensor_view_extents(
         dtype: DType,
         shape: tuple[Var, ...],
         strides: tuple[Var, ...],
+        multicast: bool,
 ) -> tuple[bc.TypeId, tuple[bc.Value, ...], tuple[bc.Value, ...]]:
     static_shape: list[int | None] = []
     static_strides: list[int | None] = []
@@ -728,7 +734,7 @@ def _lower_tensor_view_extents(
             dynamic_strides.append(dynamic_stride)
 
     view_type_id = tensor_view_typeid(
-        ctx.type_table, dtype, tuple(static_shape), tuple(static_strides))
+        ctx.type_table, dtype, tuple(static_shape), tuple(static_strides), multicast)
     return (
         view_type_id,
         tuple(dynamic_shape),
@@ -738,6 +744,7 @@ def _lower_tensor_view_extents(
 
 @dataclass(eq=False)
 class MakeTensorView(Operation, opcode="make_tensor_view"):
+    multicast: bool = attribute(default=False)
     base_ptr: Var[TileTy] = operand()
     shape: tuple[Var, ...] = operand()
     strides: tuple[Var, ...] = operand()
@@ -746,13 +753,18 @@ class MakeTensorView(Operation, opcode="make_tensor_view"):
     def generate_bytecode(self, ctx: BytecodeContext) -> bc.Value:
         pointer_dtype = self.base_ptr.get_type().dtype
         dtype = PointerInfo(pointer_dtype).pointee_dtype
+        base = ctx.get_value(self.base_ptr)
+        if self.multicast:
+            tt = ctx.type_table
+            ptr_ty = tt.pointer(dtype_typeid(tt, dtype), bc.PtrAttr.Multicast)
+            base = bc.encode_PtrToPtrOp(ctx.builder, tt.tile(ptr_ty, ()), base)
         view_type_id, dynamic_shape, dynamic_strides = _lower_tensor_view_extents(
-            ctx, dtype, self.shape, self.strides)
+            ctx, dtype, self.shape, self.strides, self.multicast)
         ctx.set_tensor_view_type_id(self.result_var, view_type_id)
         return bc.encode_MakeTensorViewOp(
             ctx.builder,
             result_type=view_type_id,
-            base=ctx.get_value(self.base_ptr),
+            base=base,
             dynamicShape=dynamic_shape,
             dynamicStrides=dynamic_strides)
 
@@ -915,6 +927,7 @@ def _make_tensor_view(array: Var) -> Var:
     val = array.get_aggregate()
     assert isinstance(val, ArrayValue)
     return add_operation(MakeTensorView, TensorViewTy(),
+                         multicast=isinstance(array.get_type(), MulticastArrayTy),
                          base_ptr=val.base_ptr, shape=val.shape, strides=val.strides)
 
 
@@ -3478,6 +3491,115 @@ def tiled_view_atomic_store_rmw_impl(int_mode: Optional[AtomicRMWMode],
                                    view_ty.traversal_steps)
     add_operation(TileAtomicRedView, TokenTy(),
                   mode=mode, memory_order=memory_order, memory_scope=memory_scope,
+                  view=view, index=index_items, update=update)
+
+
+class MultimemReductionKind(enum.Enum):
+    ADD = bc.MultimemReductionKind.ADD
+    MIN_SIGNED_INT = bc.MultimemReductionKind.MIN
+    MAX_SIGNED_INT = bc.MultimemReductionKind.MAX
+    MIN_UNSIGNED_INT = bc.MultimemReductionKind.UMIN
+    MAX_UNSIGNED_INT = bc.MultimemReductionKind.UMAX
+    BITWISE_AND = bc.MultimemReductionKind.AND
+    BITWISE_OR = bc.MultimemReductionKind.OR
+    BITWISE_XOR = bc.MultimemReductionKind.XOR
+
+
+@dataclass(eq=False)
+class MultimemReduce(Operation, opcode="multimem_reduce",
+                     memory_effect=MemoryEffect.STORE):
+    reduction: MultimemReductionKind = attribute()
+    memory_order: MemoryOrder = attribute()
+    memory_scope: MemoryScope = attribute()
+    inbounds: tuple[bool, ...] = attribute()
+    view: Var = operand()
+    index: tuple[Var, ...] = operand()
+    update: Var = operand()
+    token: Optional[Var] = operand(default=None)
+
+    VALID_MEMORY_ORDERS = (MemoryOrder.RELAXED, MemoryOrder.RELEASE)
+
+    VALID_MEMORY_SCOPES = (MemoryScope.DEVICE, MemoryScope.SYS)
+
+    @override
+    def generate_bytecode(self, ctx: BytecodeContext) -> bc.Value:
+        return bc.encode_MultimemReduceViewTkoOp(
+            ctx.builder,
+            result_token_type=ctx.type_table.Token,
+            view=ctx.get_value(self.view),
+            tile=ctx.get_value(self.update),
+            index=tuple(ctx.get_value(x) for x in self.index),
+            token=None if self.token is None else ctx.get_value(self.token),
+            memory_ordering_semantics=memory_order_to_bytecode[self.memory_order],
+            memory_scope=memory_scope_to_bytecode[self.memory_scope],
+            reduction=self.reduction.value,
+            inbounds=self.inbounds,
+        )
+
+
+@dataclass(frozen=True)
+class _MultimemReduceSpec:
+    int_kind: Optional[MultimemReductionKind]
+    uint_kind: Optional[MultimemReductionKind]
+    float_kind: Optional[MultimemReductionKind]
+    bitwise: bool
+    supported_dtypes: tuple[DType, ...]
+
+    def kind(self, dtype: DType) -> MultimemReductionKind:
+        if is_float(dtype):
+            return self.float_kind
+        return self.int_kind if is_signed(dtype) else self.uint_kind
+
+
+_MULTIMEM_REDUCE_SPECS: dict[str, _MultimemReduceSpec] = {
+    "add": _MultimemReduceSpec(
+        MultimemReductionKind.ADD, MultimemReductionKind.ADD, MultimemReductionKind.ADD,
+        False, int_float_32_64_dtypes),
+}
+
+
+@impl(ct.multicast_atomic_store_add, fixed_args=[_MULTIMEM_REDUCE_SPECS["add"]],
+      min_version=BytecodeVersion.V_13_5)
+def multicast_atomic_store_reduce_impl(spec: _MultimemReduceSpec,
+                                       # --- end of fixed args ---
+                                       array: Var, index: Var, update: Var, check_bounds: Var,
+                                       memory_order: Var, memory_scope: Var):
+    mc_ty = require_multicast_array_type(array)
+    if mc_ty.dtype not in spec.supported_dtypes:
+        raise TileTypeError(f"Unsupported multicast array dtype {mc_ty.dtype}, expected one of "
+                            + ", ".join(str(d) for d in spec.supported_dtypes))
+
+    index_ty = require_index_or_index_tuple_type(index)
+    index_items = index.get_aggregate().items if isinstance(index_ty, TupleTy) else (index,)
+    if mc_ty.ndim != len(index_items):
+        raise TileTypeError(f"Index size {len(index_items)}"
+                            f" does not match the array rank {mc_ty.ndim}")
+
+    # Promote indices to i64 for big arrays so that blockId * tileSize
+    # doesn't overflow i32 in the backend's address computation.
+    if mc_ty.index_dtype.bitwidth > 32:
+        index_items = tuple(astype(idx, mc_ty.index_dtype) for idx in index_items)
+    else:
+        index_items = _truncate_index_to_i32(index_items)
+
+    update_ty = require_tile_type(update)
+    broadcasted_shape = (1,) * mc_ty.ndim if update_ty.ndim == 0 else update_ty.shape
+    if len(broadcasted_shape) != mc_ty.ndim:
+        raise TileTypeError(f"Update rank {len(broadcasted_shape)}"
+                            f" does not match the multicast array rank {mc_ty.ndim}")
+    update = reshape(update, broadcasted_shape)
+    update = _cast_rmw_update_dtype(update, mc_ty.dtype, spec.bitwise)
+
+    inbounds = _check_bounds_to_inbounds(check_bounds, mc_ty.ndim)
+    mem_order = require_constant_enum(memory_order, MemoryOrder)
+    mem_scope = require_constant_enum(memory_scope, MemoryScope)
+    validate_memory_order_and_scope(mem_order, mem_scope, MultimemReduce)
+
+    view = _make_partition_view(_make_tensor_view(array), broadcasted_shape,
+                                get_default_order(mc_ty.ndim), PaddingMode.UNDETERMINED)
+    add_operation(MultimemReduce, TokenTy(),
+                  reduction=spec.kind(mc_ty.dtype), memory_order=mem_order,
+                  memory_scope=mem_scope, inbounds=inbounds,
                   view=view, index=index_items, update=update)
 
 

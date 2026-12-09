@@ -18,7 +18,7 @@ from cuda.tile import TileTypeError, ensure_constant
 import cuda.tile._datatype as datatype
 from cuda.tile._cext import (foreign_dtype_object_to_native, encode_float, decode_float,
                              Tile, Scalar, Vector, Pointer, OpaqueValue, _tensor_to_ir_var,
-                             _TileArray, _LangArray, _array_to_ir_var)
+                             _TileArray, _LangArray, MulticastArray, _array_to_ir_var)
 from cuda.tile._datatype import DType, numeric_dtype_category, is_integral
 from cuda.tile._exception import Loc, TileValueError, TypeCheckingError
 from cuda.tile._execution import is_static_def
@@ -35,7 +35,7 @@ from cuda.tile._ir.type import Type, DTypeSpec, TensorLikeTy, TupleTy, TupleValu
     RangeIterType, RangeValue, TypeTy, ModuleTy, NONE, SliceType, StringTy, FormattedStringTy, \
     StringFormat, FormattedStringValue, FormattedPiece, DictTy, DictValue, EnumTy, TokenTy, \
     FunctionTy, GeneratorContextManagerTy, ContextManagerState, GeneratorContextManagerValue, \
-    NotImplementedTy, SliceValue, ArrayValue, ArrayTy
+    NotImplementedTy, SliceValue, ArrayValue, ArrayTy, MulticastArrayTy
 from cuda.tile._ir.typing_support import type_of_constant_python_value, \
     loose_type_of_constant_python_value, get_dataclass_info, \
     create_dataclass_instance, find_method, dataclass_has_default_repr, dataclass_has_default_cmp
@@ -932,13 +932,15 @@ def _try_unbind_builtin_method(x) -> MethodDescriptorType | None:
 
 
 def build_array(base_ptr: Var, shape: tuple[Var, ...], strides: tuple[Var, ...],
-                index_dtype: DType) -> Var:
+                index_dtype: DType, multicast: bool) -> Var:
     pointer_info = datatype.PointerInfo(base_ptr.get_type().tensor_dtype())
     ty = ArrayTy(pointer_info.pointee_dtype,
                  ndim=len(shape),
                  typing_hooks=Builder.get_current().ir_ctx.typing_hooks,
                  index_dtype=index_dtype,
                  memory_space=pointer_info.memory_space)
+    if multicast:
+        ty = MulticastArrayTy(ty)
     return make_aggregate(ArrayValue(base_ptr, shape, strides), ty)
 
 
@@ -956,7 +958,7 @@ def sym2var(x: Any, constant_only: bool = False) -> Var:
             raise TileTypeError("Cannot create a constant from a symbolic value")
         return var
 
-    if isinstance(x, _TileArray | _LangArray):
+    if isinstance(x, _TileArray | _LangArray | MulticastArray):
         if constant_only:
             raise TileTypeError("Cannot create a constant from a symbolic value")
         return _array_to_ir_var(x)

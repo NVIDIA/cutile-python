@@ -1129,7 +1129,11 @@ static Result<Value> value_from_ir_var(PyPtr&& var) {
     static LazyImporter array_ty_importer;
     Result<bool> is_array = is_ir_type(ir_ty.get(), &array_ty_importer, "ArrayTy");
     if (!is_array.is_ok()) return ErrorRaised;
-    if (*is_array) {
+    static LazyImporter multicast_array_ty_importer;
+    Result<bool> is_multicast_array = is_ir_type(ir_ty.get(), &multicast_array_ty_importer,
+                                                 "MulticastArrayTy");
+    if (!is_multicast_array.is_ok()) return ErrorRaised;
+    if (*is_array || *is_multicast_array) {
         RefPtr<ArrayBase> array = symbolic_array_from_ir_var(var.get());
         if (!array) return ErrorRaised;
         return Value::from_array(std::move(array));

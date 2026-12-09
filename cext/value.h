@@ -1332,17 +1332,46 @@ static inline void reference_remove(ArrayBase& array) {
 // cuda.tile.Array
 struct TileArray : ArrayBase {
     static PyTypeObject pytype;
+    void init_extra_data() {}
     ~TileArray() = delete;  // Appease MSVC
 };
 
 // cuda.lang.Array
 struct LangArray : ArrayBase {
     static PyTypeObject pytype;
+    void init_extra_data() {}
     ~LangArray() = delete;  // Appease MSVC
 };
 
+
+// cuda.tile.MulticastArray
+struct MulticastArray : ArrayBase {
+    static constexpr size_t kMaxStrongRefs = 2;
+
+    struct ExtraData {
+        // Strong references that keep a concrete array's multicast mapping alive; unused slots
+        // are null.
+        PyPtr strong_refs[kMaxStrongRefs];
+    };
+
+    ExtraData extra_data;
+
+    void init_extra_data(ExtraData data = {}) {
+        new (&extra_data) ExtraData(std::move(data));
+    }
+
+    void destroy() {
+        extra_data.~ExtraData();
+        ArrayBase::destroy();
+    }
+
+    static PyTypeObject pytype;
+    ~MulticastArray() = delete;  // Appease MSVC
+};
+
 static inline bool is_array_pytype(PyTypeObject* pytype) {
-    return pytype == &TileArray::pytype || pytype == &LangArray::pytype;
+    return pytype == &TileArray::pytype || pytype == &LangArray::pytype
+        || pytype == &MulticastArray::pytype;
 }
 
 
@@ -1374,8 +1403,23 @@ bool is_tensor_pytype(PyTypeObject* pytype);
 PyPtr tensor_to_ir_var(TensorBase* tensor);
 PyPtr array_to_ir_var(ArrayBase* array);
 
-// `var` must have an ArrayTy type
+// `var` must have an ArrayTy or MulticastArrayTy type
 RefPtr<ArrayBase> symbolic_array_from_ir_var(PyObject* var);
+
+template <typename T, typename... Args>
+RefPtr<T> array_concrete_new(DType index_dtype, ArrayBase::Concrete conc, Args&&... args) {
+    static_assert(std::is_base_of_v<ArrayBase, T>);
+
+    PyObject* obj = T::pytype.tp_alloc(&T::pytype, 0);
+    if (!obj) return {};
+
+    T* ret = reinterpret_cast<T*>(obj);
+    ret->is_symbolic = false;
+    ret->index_dtype = index_dtype;
+    new (&ret->conc) ArrayBase::Concrete(std::move(conc));
+    ret->init_extra_data(std::forward<Args>(args)...);
+    return steal(ret);
+}
 
 BorrowedValue borrowed_value_from_pyobject(PyObject* pyobj);
 

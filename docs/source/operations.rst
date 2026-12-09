@@ -209,6 +209,16 @@ Atomic
    atomic_or
    atomic_xor
 
+.. _operations-multicast:
+
+Multicast
+---------
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   multicast_atomic_store_add
+
 .. _operations-utility:
 
 Utility

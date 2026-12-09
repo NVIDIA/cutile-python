@@ -519,7 +519,9 @@ static void append_array_shape_or_strides(ArrayBase* array, bool strides, String
 }
 
 static void append_array_type(ArrayBase* array, StringBuilder* sb) {
-    sb->append_many("Array[", array->dtype(), ",");
+    // TODO: switch exhaustively over the array types instead of this non-exhaustive check
+    const char* name = Py_IS_TYPE(array, &MulticastArray::pytype) ? "MulticastArray" : "Array";
+    sb->append_many(name, "[", array->dtype(), ",");
     append_array_shape_or_strides(array, false, sb);
     sb->append(":");
     append_array_shape_or_strides(array, true, sb);
@@ -4941,13 +4943,17 @@ void array_dealloc(PyObject* self) {
     free_func(self);
 }
 
-static PyObject* array_repr(PyObject* self) {
+static PyObject* array_repr_with_name(PyObject* self, const char* name) {
     ArrayBase* array = reinterpret_cast<ArrayBase*>(self);
     StringBuilder sb;
-    sb.append_many("<array[", array->dtype(), ", ");
+    sb.append_many("<", name, "[", array->dtype(), ", ");
     append_array_shape_or_strides(array, false, &sb);
     sb.append("]>");
     return sb.build().release();
+}
+
+static PyObject* array_repr(PyObject* self) {
+    return array_repr_with_name(self, "array");
 }
 
 static PyObject* array_method_slice(PyObject*, PyObject* args, PyObject* kwargs) {
@@ -5108,34 +5114,94 @@ PyTypeObject LangArray::pytype = {
 };
 
 
+// ----- cuda.tile.MulticastArray -----
+
+static PyGetSetDef multicast_array_getset[] = {
+    {"dtype", ArrayBase_get_dtype, nullptr, kDoc_MulticastArray_dtype, nullptr},
+    {"ndim", ArrayBase_get_ndim, nullptr, kDoc_MulticastArray_ndim, nullptr},
+    {"shape", ArrayBase_get_shape, nullptr, kDoc_MulticastArray_shape, nullptr},
+    {"strides", ArrayBase_get_strides, nullptr, kDoc_MulticastArray_strides, nullptr},
+    {}
+};
+
+static PyObject* multicast_array_repr(PyObject* self) {
+    return array_repr_with_name(self, "multicast_array");
+}
+
+// The strong references can form a cycle, e.g. if a referenced object refers back to the
+// MulticastArray, so the type takes part in garbage collection.
+static int multicast_array_traverse(PyObject* self, visitproc visit, void* arg) {
+    for (const PyPtr& ref : reinterpret_cast<MulticastArray*>(self)->extra_data.strong_refs)
+        Py_VISIT(ref.get());
+    return 0;
+}
+
+static int multicast_array_clear(PyObject* self) {
+    for (PyPtr& ref : reinterpret_cast<MulticastArray*>(self)->extra_data.strong_refs)
+        ref.reset();
+    return 0;
+}
+
+static void multicast_array_dealloc(PyObject* self) {
+    PyObject_GC_UnTrack(self);
+    array_dealloc<MulticastArray>(self);
+}
+
+PyTypeObject MulticastArray::pytype = {
+    .tp_name = "cuda.tile.MulticastArray",
+    .tp_basicsize = sizeof(MulticastArray),
+    .tp_dealloc = multicast_array_dealloc,
+    .tp_repr = multicast_array_repr,
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
+    .tp_doc = kDoc_MulticastArray,
+    .tp_traverse = multicast_array_traverse,
+    .tp_clear = multicast_array_clear,
+    .tp_getset = multicast_array_getset
+};
+
+
 // ----- Arrays: conversion from and to ir.Var -----
 
-static RefPtr<ArrayBase> array_symbolic_new(PyTypeObject* pytype) {
-    PyObject* obj = pytype->tp_alloc(pytype, 0);
+template <typename T, typename... Args>
+static RefPtr<T> array_symbolic_new(Args&&... args) {
+    static_assert(std::is_base_of_v<ArrayBase, T>);
+
+    PyObject* obj = T::pytype.tp_alloc(&T::pytype, 0);
     if (!obj) return {};
 
-    ArrayBase* ret = reinterpret_cast<ArrayBase*>(obj);
+    T* ret = reinterpret_cast<T*>(obj);
     ret->is_symbolic = true;
     new (&ret->symb) ArrayBase::Symbolic();
+    ret->init_extra_data(std::forward<Args>(args)...);
     return steal(ret);
 }
 
-// Arrays of cuda.tile and cuda.lang are told apart by their typing hooks,
+// Returns a new symbolic array of the Python type that matches `ty`. Multicast arrays have
+// their own IR type. Arrays of cuda.tile and cuda.lang are told apart by their typing hooks,
 // the same way as tiles and scalars
-static Result<PyTypeObject*> array_pytype_from_ir_type(PyObject* ty, PyObject* index_dtype) {
+static RefPtr<ArrayBase> array_symbolic_new_for_ir_type(PyObject* ty, PyObject* index_dtype) {
+    static LazyImporter multicast_array_ty_importer;
+    PyObject* multicast_array_ty = multicast_array_ty_importer.get("cuda.tile._ir.type",
+                                                                   "MulticastArrayTy");
+    if (!multicast_array_ty) return {};
+    int is_multicast = PyObject_IsInstance(ty, multicast_array_ty);
+    if (is_multicast < 0) return {};
+    if (is_multicast) return array_symbolic_new<MulticastArray>();
+
     PyPtr typing_hooks = getattr(ty, "typing_hooks");
-    if (!typing_hooks) return ErrorRaised;
+    if (!typing_hooks) return {};
     PyPtr shape = steal(PyTuple_New(0));
-    if (!shape) return ErrorRaised;
+    if (!shape) return {};
     PyPtr scalar_ty = steal(PyObject_CallMethod(typing_hooks.get(), "get_tensor_like_type",
                                                 "(OO)", index_dtype, shape.get()));
-    if (!scalar_ty) return ErrorRaised;
+    if (!scalar_ty) return {};
     static LazyImporter tile_ty_importer;
     PyObject* tile_ty = tile_ty_importer.get("cuda.tile._ir.type", "TileTy");
-    if (!tile_ty) return ErrorRaised;
+    if (!tile_ty) return {};
     int is_tile = PyObject_IsInstance(scalar_ty.get(), tile_ty);
-    if (is_tile < 0) return ErrorRaised;
-    return is_tile ? &TileArray::pytype : &LangArray::pytype;
+    if (is_tile < 0) return {};
+    if (is_tile) return array_symbolic_new<TileArray>();
+    return array_symbolic_new<LangArray>();
 }
 
 // `var` must be a scalar item of an ArrayValue, e.g. the base pointer or a shape item
@@ -5197,9 +5263,7 @@ RefPtr<ArrayBase> symbolic_array_from_ir_var(PyObject* var) {
     CHECK(shape->borrow().as_borrowed_tuple_value().size()
           == strides->borrow().as_borrowed_tuple_value().size());
 
-    Result<PyTypeObject*> pytype = array_pytype_from_ir_type(ty.get(), index_dtype_obj.get());
-    if (!pytype.is_ok()) return {};
-    RefPtr<ArrayBase> ret = array_symbolic_new(*pytype);
+    RefPtr<ArrayBase> ret = array_symbolic_new_for_ir_type(ty.get(), index_dtype_obj.get());
     if (!ret) return {};
     ret->index_dtype = *index_dtype;
     ret->symb.base_pointer = Value::from_tensor(std::move(base_ptr));
@@ -5237,12 +5301,14 @@ PyPtr array_to_ir_var(ArrayBase* array) {
     if (!strides) return {};
     PyObject* index_dtype = dtype_to_pyobject(array->index_dtype);
     if (!index_dtype) return {};
+    // TODO: switch exhaustively over the array types instead of this non-exhaustive check
+    PyObject* multicast = Py_IS_TYPE(array, &MulticastArray::pytype) ? Py_True : Py_False;
 
     static LazyImporter build_array_importer;
     PyObject* build_array = build_array_importer.get("cuda.tile._ir.core_ops", "build_array");
     if (!build_array) return {};
     return steal(PyObject_CallFunctionObjArgs(build_array, base_ptr.get(), shape.get(),
-                                              strides.get(), index_dtype, nullptr));
+                                              strides.get(), index_dtype, multicast, nullptr));
 }
 
 static PyObject* py_array_to_ir_var(PyObject*, PyObject* arg) {
@@ -5430,6 +5496,7 @@ Status value_module_init(PyObject* m) {
     if (!add_type(m, &OpaqueValue::pytype, "OpaqueValue")) return ErrorRaised;
     if (!add_type(m, &TileArray::pytype, "_TileArray")) return ErrorRaised;
     if (!add_type(m, &LangArray::pytype, "_LangArray")) return ErrorRaised;
+    if (!add_type(m, &MulticastArray::pytype, "MulticastArray")) return ErrorRaised;
 
     if (PyModule_AddFunctions(m, value_functions) < 0) return ErrorRaised;
 

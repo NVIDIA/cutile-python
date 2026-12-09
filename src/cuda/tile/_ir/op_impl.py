@@ -28,7 +28,7 @@ from .ir import Var, Builder
 from .type import TiledViewTy, TupleTy, TileTy, DTypeSpec, EnumTy, StringTy, ArrayTy, SliceType, \
     ListTy, LooselyTypedScalar, RangeIterType, FunctionTy, ClosureTy, BoundMethodTy, \
     DTypeConstructor, Type, RawArrayMemoryTy, DataclassTy, TupleValue, PointerInfoTy, \
-    TensorLikeTy, FormattedStringTy
+    TensorLikeTy, FormattedStringTy, MulticastArrayTy
 
 
 def _verify_params_match(stub_param_names: tuple[str, ...], func_sig: inspect.Signature):
@@ -690,6 +690,14 @@ def require_array_type(var: Var) -> ArrayTy:
     ty = var.get_type()
     if not isinstance(ty, ArrayTy):
         raise make_type_checking_error(f"Expected an array, but given value has type {ty}", var)
+    return ty
+
+
+def require_multicast_array_type(var: Var) -> MulticastArrayTy:
+    ty = var.get_type()
+    if not isinstance(ty, MulticastArrayTy):
+        raise make_type_checking_error(
+            f"Expected a multicast array, but given value has type {ty}", var)
     return ty
 
 

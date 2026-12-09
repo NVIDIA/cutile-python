@@ -73,6 +73,12 @@ torch.cuda.set_device(0)
 
 def is_blackwell_or_newer():
     return get_compute_capability()[0] >= 10
+
+
+def supports_multicast_ops():
+    from cuda.tile._cext import cconv_v3_enabled
+    return (cconv_v3_enabled() and torch.cuda.device_count() >= 2
+            and tuple(get_compute_capability()) in ((10, 0), (10, 3), (10, 7)))
 """
 
 # -- Generated content --------------------------------------------------------

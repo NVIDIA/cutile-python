@@ -49,6 +49,9 @@ class TypingHooks:
     def can_printf(self, ty: TensorLikeTy) -> bool:
         return True
 
+    def supports_remote_arrays(self) -> bool:
+        raise NotImplementedError()
+
 
 class IRContext:
     device_execution_space = "tile"
