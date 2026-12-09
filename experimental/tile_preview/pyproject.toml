@@ -31,7 +31,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-tileiras = [ "cuda-toolkit[tileiras]>=13.5.0,<13.6" ]
+tileiras = [ "cuda-toolkit[tileiras]>=13.5.79,<13.6" ]
 
 [project.urls]
 Homepage = "https://github.com/nvidia/cutile-python"
