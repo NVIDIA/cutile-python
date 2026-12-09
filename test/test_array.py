@@ -371,23 +371,48 @@ def copy_one_element(x, out):
     ct.store(out, (0,), t)
 
 
+@ct.kernel
+def copy_singleton_axis_runtime_stride(
+        x: Annotated[ct.Array, ct.ArrayAnnotation(static_stride_dims=(0,))], out):
+    t = ct.load(x, (0, 0), (8, 1))
+    ct.store(out, (0,), ct.reshape(t, (8,)))
+
+
+def _singleton_stride_case(kind, dtype):
+    if kind == "unit_stride":
+        x = torch.full((1,), 3, dtype=dtype, device='cuda:0')
+        out = torch.zeros((1,), dtype=dtype, device='cuda:0')
+        return copy_one_element, x, out
+    # Shape (8, 1) with strides (1, 3): the size of the second axis is static, its stride is not.
+    x = torch.empty_strided((8, 1), (1, 3), dtype=dtype, device='cuda:0')
+    x.copy_(torch.arange(8, dtype=dtype, device='cuda:0').reshape(8, 1))
+    # A 1-D output, so that x has the only singleton axis in the kernel.
+    out = torch.zeros((8,), dtype=dtype, device='cuda:0')
+    return copy_singleton_axis_runtime_stride, x, out
+
+
+@pytest.mark.parametrize("kind", ["unit_stride", "runtime_stride"])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.float64])
-def test_unit_stride_singleton_axis_assumption_holds(dtype):
-    # A singleton axis with stride 1 keeps a dynamic stride in the tensor view, together with a
-    # div_by assumption. That assumption must hold for the value passed, so the constant 1
-    # must not be what it is attached to.
-    x = torch.full((1,), 3, dtype=dtype, device='cuda:0')
-    out = torch.zeros((1,), dtype=dtype, device='cuda:0')
+def test_singleton_axis_stride_assumption_holds(kind, dtype):
+    # A singleton axis may keep a dynamic stride in the tensor view, together with a div_by
+    # assumption. That assumption must hold for the value it is attached to, so it must be
+    # attached to a constant divisible by the divisor, not to the constant 1 or to a stride
+    # passed at launch.
+    kernel, x, out = _singleton_stride_case(kind, dtype)
     # Size-1 shapes are compile-time constants under the v2 calling convention, which
     # ct.launch uses.
     cconv = ct.compilation.CallingConvention.cutile_python_v2()
-    text = _bytecode_to_mlir_text(get_bytecode(copy_one_element, (x, out), cconv=cconv))
-    ones = set(re.findall(r"(%[\w.]+) = (?:cuda_tile\.)?constant <i\d+: 1> : ", text))
-    assumed = re.findall(r"assume (?:#cuda_tile\.)?div_by<\d+>, (%[\w.]+)", text)
-    assert assumed, text
-    assert not ones.intersection(assumed), text
-    ct.launch(torch.cuda.current_stream(), (1,), copy_one_element, (x, out))
-    assert_equal(out, x)
+    text = _bytecode_to_mlir_text(get_bytecode(kernel, (x, out), cconv=cconv))
+    constants = {name: int(value) for name, value in re.findall(
+        r"(%[\w.]+) = (?:cuda_tile\.)?constant <i\d+: (\d+)> : ", text)}
+    divisor = 16 // x.element_size()
+    assumed = re.findall(r"assume (?:#cuda_tile\.)?div_by<%d>, (%%[\w.]+)" % divisor, text)
+    assert any(name in constants for name in assumed), text
+    for name in assumed:
+        if name in constants:
+            assert constants[name] % divisor == 0, text
+    ct.launch(torch.cuda.current_stream(), (1,), kernel, (x, out))
+    assert_equal(out, x.reshape(out.shape))
 
 
 @ct.kernel
