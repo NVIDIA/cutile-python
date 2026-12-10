@@ -727,14 +727,9 @@ def _lower_tensor_view_extents(
         if stride_value is None:
             if (is_singleton and singleton_stride_divisor > 1
                     and not CUDA_TILE_TESTING_DISABLE_DIV):
-                # The actual stride (the constant 1, or any value passed at launch) need not be
-                # divisible by the divisor, and a false assumption is undefined behavior. Only
-                # index 0 is in bounds on a singleton dimension, so the stride never reaches an
-                # address and any value works. Use the divisor itself so the assumption holds.
-                view_stride = ctx.constant(singleton_stride_divisor, ctx.typeof(stride_var))
-                dynamic_stride = bc.encode_AssumeOp(
-                    ctx.builder, ctx.typeid_of(stride_var), view_stride,
-                    bc.DivBy(singleton_stride_divisor))
+                # Only index 0 is in bounds, so the stride does not affect the address.
+                # TileIR can infer 16-byte stride alignment from this constant.
+                dynamic_stride = ctx.constant(singleton_stride_divisor, ctx.typeof(stride_var))
             else:
                 dynamic_stride = ctx.get_value(stride_var)
             dynamic_strides.append(dynamic_stride)

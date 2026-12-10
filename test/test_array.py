@@ -2,7 +2,6 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 import pytest
-import re
 from typing import Annotated
 from unittest.mock import patch
 
@@ -11,9 +10,9 @@ import cuda.tile as ct
 import torch
 import math
 from cuda.tile import TileTypeError
+import cuda.tile._bytecode as bc
 from cuda.tile._bytecode import BytecodeVersion
 from util import assert_equal, get_bytecode
-from cuda.tile._compile import _bytecode_to_mlir_text
 from conftest import requires_tileiras
 
 
@@ -393,24 +392,29 @@ def _singleton_stride_case(kind, dtype):
 
 @pytest.mark.parametrize("kind", ["unit_stride", "runtime_stride"])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.float64])
-def test_singleton_axis_stride_assumption_holds(kind, dtype):
-    # A singleton axis may keep a dynamic stride in the tensor view, together with a div_by
-    # assumption. That assumption must hold for the value it is attached to, so it must be
-    # attached to a constant divisible by the divisor, not to the constant 1 or to a stride
-    # passed at launch.
+def test_singleton_axis_view_stride(kind, dtype):
     kernel, x, out = _singleton_stride_case(kind, dtype)
-    # Size-1 shapes are compile-time constants under the v2 calling convention, which
-    # ct.launch uses.
-    cconv = ct.compilation.CallingConvention.cutile_python_v2()
-    text = _bytecode_to_mlir_text(get_bytecode(kernel, (x, out), cconv=cconv))
-    constants = {name: int(value) for name, value in re.findall(
-        r"(%[\w.]+) = (?:cuda_tile\.)?constant <i\d+: (\d+)> : ", text)}
     divisor = 16 // x.element_size()
-    assumed = re.findall(r"assume (?:#cuda_tile\.)?div_by<%d>, (%%[\w.]+)" % divisor, text)
-    assert any(name in constants for name in assumed), text
-    for name in assumed:
-        if name in constants:
-            assert constants[name] % divisor == 0, text
+    constants = {}
+    encode_constant = bc.encode_ConstantOp
+
+    def record_constant(builder, result_type, data):
+        result = encode_constant(builder, result_type, data)
+        constants[result.value_id] = data
+        return result
+
+    # Size-1 shapes are compile-time constants under the v2 calling convention.
+    cconv = ct.compilation.CallingConvention.cutile_python_v2()
+    with (patch.object(bc, "encode_ConstantOp", side_effect=record_constant),
+          patch.object(bc, "encode_MakeTensorViewOp", wraps=bc.encode_MakeTensorViewOp) as views):
+        get_bytecode(kernel, (x, out), cconv=cconv)
+
+    # The singleton axes are the only ones with dynamic stride operands in these views.
+    strides = [stride for call in views.call_args_list for stride in call.kwargs["dynamicStrides"]]
+    assert len(strides) == (2 if kind == "unit_stride" else 1)
+    for stride in strides:
+        assert constants.get(stride.value_id) == divisor.to_bytes(4, "little")
+
     ct.launch(torch.cuda.current_stream(), (1,), kernel, (x, out))
     assert_equal(out, x.reshape(out.shape))
 
