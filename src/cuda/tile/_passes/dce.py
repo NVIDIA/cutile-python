@@ -240,14 +240,10 @@ def _prune_block(block: Block,
                 new_ops.append(dataclasses.replace(op,
                                                    initial_values=new_initial_values,
                                                    result_vars=new_result_vars))
-        elif isinstance(op, Continue):
-            next_vars = _select_by_mask(op.values, loop_mask)
-            next_vars = _replace_pruned_with_dummy(next_vars, used_vars, op.loc, new_ops)
-            new_ops.append(Continue(result_vars=(), loc=op.loc, values=next_vars))
-        elif isinstance(op, Break):
-            output_vars = _select_by_mask(op.values, loop_mask)
-            output_vars = _replace_pruned_with_dummy(output_vars, used_vars, op.loc, new_ops)
-            new_ops.append(Break(result_vars=(), loc=op.loc, values=output_vars))
+        elif isinstance(op, Continue | Break):
+            values = _select_by_mask(op.values, loop_mask)
+            values = _replace_pruned_with_dummy(values, used_vars, op.loc, new_ops)
+            new_ops.append(dataclasses.replace(op, values=values))
         elif isinstance(op, IfElse):
             if op_to_cf_name[op] in used_vars:
                 mask = tuple(v.name in used_vars for v in op.result_vars)
@@ -255,7 +251,7 @@ def _prune_block(block: Block,
                 _prune_block(op.else_block, used_vars, op_to_cf_name, loop_mask, mask)
                 new_result_vars = _select_by_mask(op.result_vars, mask)
                 new_ops.append(dataclasses.replace(op, result_vars=new_result_vars))
-        elif isinstance(op, TileReduce):
+        elif isinstance(op, TileReduce | TileScan):
             if op_to_cf_name[op] in used_vars:
                 mask = tuple(v.name in used_vars for v in op.result_vars)
                 _prune_block(op.body, used_vars, op_to_cf_name, (), mask)
@@ -265,21 +261,8 @@ def _prune_block(block: Block,
                 new_rhs = _select_by_mask(op.rhs, mask)
                 op.body.params = new_lhs + new_rhs
                 new_result_vars = _select_by_mask(op.result_vars, mask)
-                new_ops.append(TileReduce(xs=new_xs, identities=new_identities, axis=op.axis,
-                                          body=op.body, result_vars=new_result_vars, loc=op.loc))
-        elif isinstance(op, TileScan):
-            if op_to_cf_name[op] in used_vars:
-                mask = tuple(v.name in used_vars for v in op.result_vars)
-                _prune_block(op.body, used_vars, op_to_cf_name, (), mask)
-                new_xs = _select_by_mask(op.xs, mask)
-                new_identities = _select_by_mask(op.identities, mask)
-                new_lhs = _select_by_mask(op.lhs, mask)
-                new_rhs = _select_by_mask(op.rhs, mask)
-                op.body.params = new_lhs + new_rhs
-                new_result_vars = _select_by_mask(op.result_vars, mask)
-                new_ops.append(TileScan(xs=new_xs, identities=new_identities, axis=op.axis,
-                                        reverse=op.reverse, body=op.body,
-                                        result_vars=new_result_vars, loc=op.loc))
+                new_ops.append(dataclasses.replace(op, xs=new_xs, identities=new_identities,
+                                                   result_vars=new_result_vars))
         elif isinstance(op, EndBranch):
             output_vars = _select_by_mask(op.outputs, end_branch_mask)
             new_ops.append(dataclasses.replace(op, outputs=output_vars))
