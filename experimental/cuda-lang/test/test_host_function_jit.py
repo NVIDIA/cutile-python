@@ -13,7 +13,6 @@ import torch
 import cuda.lang as cl
 from cuda.lang._compile_host import _compile as compile_host
 from cuda.lang._exception import TypeCheckingError
-from cuda.tile._cext import cconv_v3_enabled
 
 
 def test_host_jit_no_specialization(capfd):
@@ -54,7 +53,6 @@ def test_host_jit_specializes_argument_structure(capfd):
     assert capfd.readouterr().out == "42\n42\n42\n42\n"
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_host_jit_specialize_static_shape():
     @cl.kernel
     def write_static_shape(x, out):
@@ -87,7 +85,6 @@ def test_host_jit_specialize_static_shape():
         assert output.item() == 8
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_host_jit_two_kernel_specializations():
     @cl.kernel
     def write(value: cl.Constant[int], output):
@@ -122,12 +119,7 @@ def test_host_jit_two_kernel_specializations():
     (
         "none",
         "int64",
-        pytest.param(
-            "torch",
-            marks=pytest.mark.skipif(
-                not cconv_v3_enabled(), reason="Requires cconv3 enabled"
-            ),
-        ),
+        "torch",
     ),
 )
 def test_host_jit_stream_kinds(stream_kind):
@@ -163,7 +155,6 @@ def test_host_jit_stream_kinds(stream_kind):
     assert output.item() == 42
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_host_jit_passes_pointer_to_kernel():
     @cl.kernel
     def kernel(pointer):
@@ -184,7 +175,6 @@ def test_host_jit_passes_pointer_to_kernel():
     assert output.tolist() == [0, 42]
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_host_jit_array_permute():
     @cl.kernel
     def kernel(perm_view, out):
@@ -251,7 +241,6 @@ def test_host_jit_scalar_annotation_overrides_inferred_constness():
     assert compile_kernel.call_count == 1
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_host_jit_preserves_dataclass_field_constness(monkeypatch):
     @dataclass(frozen=True)
     class KernelArgs:

@@ -8,7 +8,6 @@ import torch
 
 import cuda.lang as cl
 from cuda.lang.compilation import CallingConvention, KernelSignature, TensorMapConstraint
-from cuda.tile._cext import cconv_v3_enabled
 
 from test.util import compile_kernel, require_hopper_or_newer
 
@@ -99,7 +98,6 @@ def test_prefetch_uniform():
 
 
 @require_hopper_or_newer()
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Tensor-map arguments require cconv3")
 def test_prefetch_tensor_map():
     @cl.kernel
     def kernel(tensor_map):
@@ -110,7 +108,6 @@ def test_prefetch_tensor_map():
     cl.launch(torch.cuda.current_stream(), (1,), (1,), kernel, (tensor_map,))
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_prefetch_tensor_map_parameter():
     def kernel(tensor_map):
         cl.prefetch_tensor_map(tensor_map)

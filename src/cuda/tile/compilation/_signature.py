@@ -6,11 +6,12 @@ import dataclasses
 import struct
 from collections import defaultdict
 from dataclasses import dataclass, is_dataclass
+from enum import Enum
 from typing import Sequence, Iterator, TypeAlias, Any, Protocol, ClassVar
 
 from cuda.tile._execution import kernel
 from cuda.tile._cext import CallingConvention, get_parameter_constraints_from_pyargs, \
-    classify_constant, cconv_v3_enabled, ConstantKind
+    classify_constant, ConstantKind
 from cuda.tile._datatype import DType, int32, int64, uint32, is_pointer_dtype, is_numeric
 from cuda.tile._memory_model import MemorySpace
 
@@ -37,10 +38,6 @@ class ScalarConstraint:
 class TensorMapConstraint:
     """Describes an opaque tensor-map descriptor parameter without metadata."""
 
-    def __init__(self):
-        if not cconv_v3_enabled():
-            raise NotImplementedError("TensorMapConstraint requires calling convention v3")
-
 
 @dataclass(frozen=True, init=False)
 class PointerConstraint:
@@ -54,9 +51,6 @@ class PointerConstraint:
     memory_space: MemorySpace
 
     def __init__(self, dtype: DType, memory_space: MemorySpace = MemorySpace.GENERIC):
-        if not cconv_v3_enabled():
-            raise NotImplementedError("PointerConstraint is a development-only feature")
-
         if not isinstance(dtype, DType):
             raise TypeError(f"Expected a DType for the `dtype` parameter, got '{dtype}'")
         if is_pointer_dtype(dtype) or not is_numeric(dtype):
@@ -71,10 +65,6 @@ class PointerConstraint:
 @dataclass(frozen=True, init=False)
 class StreamConstraint:
     """Internal constraint for a dynamic CUDA stream handle."""
-
-    def __init__(self):
-        if not cconv_v3_enabled():
-            raise NotImplementedError("StreamConstraint is a development-only feature")
 
 
 @dataclass(frozen=True, init=False)
@@ -319,9 +309,6 @@ class DataclassConstraint:
     fields: tuple["ParameterConstraint", ...]
 
     def __init__(self, cls: type, fields: "Sequence[ParameterConstraintLike]"):
-        if not cconv_v3_enabled():
-            raise NotImplementedError("DataclassConstraint is a development-only feature")
-
         if not isinstance(cls, type) or not is_dataclass(cls):
             raise TypeError("DataclassConstraint.cls must be a dataclass type")
         fields = tuple(_to_constraint(f) for f in fields)
@@ -353,7 +340,7 @@ class DataclassConstraint:
         return DataclassConstraint(cls, field_list)
 
 
-ConstantValue: TypeAlias = bool | int | float
+ConstantValue: TypeAlias = bool | int | float | str | None | Enum | DType
 
 
 @dataclass(frozen=False, eq=False)
@@ -372,7 +359,7 @@ class ConstantConstraint:
     value: ConstantValue
 
     def __post_init__(self):
-        kind = classify_constant(self.value, True)
+        kind = classify_constant(self.value)
         if kind is None or kind == ConstantKind.ForeignDType:
             raise TypeError(f"Unexpected constant value type {type(self.value)}")
 
@@ -391,9 +378,9 @@ class ConstantConstraint:
         return self.value == other.value
 
 
-ParameterConstraint: TypeAlias = (ScalarConstraint | TensorMapConstraint | ArrayConstraint
-                                  | MulticastArrayConstraint | ListConstraint
-                                  | TupleConstraint | DataclassConstraint | ConstantConstraint)
+ParameterConstraint: TypeAlias = (ScalarConstraint | ArrayConstraint | MulticastArrayConstraint
+                                  | ListConstraint | TupleConstraint | DataclassConstraint
+                                  | ConstantConstraint)
 
 
 class DataclassInstance(Protocol):
@@ -406,10 +393,10 @@ ParameterConstraintLike = ParameterConstraint | ConstantValue | tuple | Dataclas
 def _to_constraint(c: ParameterConstraintLike) -> ParameterConstraint:
     if isinstance(c, ParameterConstraint):
         return c
-    elif isinstance(c, PointerConstraint | StreamConstraint):
-        # TODO: Fold this into ParameterConstraint when cconv3 is public.
+    elif isinstance(c, TensorMapConstraint | PointerConstraint | StreamConstraint):
+        # TODO: Fold this into ParameterConstraint when these become public APIs.
         return c
-    elif classify_constant(c, True) is not None:
+    elif classify_constant(c) is not None:
         return ConstantConstraint(c)
     elif isinstance(c, tuple):
         return TupleConstraint(tuple(_to_constraint(x) for x in c))
@@ -433,9 +420,9 @@ class KernelSignature:
             :py:class:`ParameterConstraint` instance.
 
             Possible constraint classes are: :py:class:`ScalarConstraint`,
-            :py:class:`PointerConstraint`, :py:class:`ArrayConstraint`,
+            :py:class:`ArrayConstraint`, :py:class:`MulticastArrayConstraint`,
             :py:class:`ListConstraint`, :py:class:`TupleConstraint`,
-            :py:class:`ConstantConstraint`, :py:class:`DataclassConstraint`.
+            :py:class:`DataclassConstraint`, :py:class:`ConstantConstraint`.
 
             A plain :py:class:`ConstantValue` (for example, a literal ``10``), can be used
             as shorthand for :py:class:`ConstantConstraint` wrapping the given value.
@@ -650,6 +637,26 @@ def _remove_redundant_divisibility_constraints(static_values: tuple[int, ...],
     return tuple(ret)
 
 
+_CONSTANT_KIND_MIN_CCONV_VERSION = {
+    ConstantKind.Bool: 1,
+    ConstantKind.Int: 1,
+    ConstantKind.Float: 1,
+    ConstantKind.None_: 3,
+    ConstantKind.String: 3,
+    ConstantKind.Enum: 3,
+    ConstantKind.NativeDType: 3,
+}
+
+
+def _check_constant_calling_convention(constraint: ConstantConstraint, cconv: CallingConvention):
+    kind = classify_constant(constraint.value)
+    min_version = _CONSTANT_KIND_MIN_CCONV_VERSION[kind]
+    if cconv.version < min_version:
+        raise ValueError(f"{type(constraint.value).__name__} constants are not supported"
+                         f" by calling convention {cconv.name};"
+                         f" version >= {min_version} is required")
+
+
 def _validate_constraint_support(constraint: ParameterConstraint, cconv: CallingConvention):
     if isinstance(constraint, ScalarConstraint):
         pass
@@ -689,6 +696,6 @@ def _validate_constraint_support(constraint: ParameterConstraint, cconv: Calling
         for x in constraint.fields:
             _validate_constraint_support(x, cconv)
     elif isinstance(constraint, ConstantConstraint):
-        pass
+        _check_constant_calling_convention(constraint, cconv)
     else:
         raise TypeError(f"Unexpected constraint type: {type(constraint)}")

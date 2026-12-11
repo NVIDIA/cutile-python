@@ -9,7 +9,6 @@ import torch
 import cuda.lang as cl
 from cuda.lang._exception import TypeCheckingError, UnsupportedFeatureError
 from cuda.lang.compilation import CallingConvention, KernelSignature, TensorMapConstraint
-from cuda.tile._cext import cconv_v3_enabled
 
 from .util import (
     compile_kernel,
@@ -98,7 +97,6 @@ def test_copy_async_mbarrier_arrive_completion(arrival_operation, arrivals):
 
 
 @require_rubin_family()
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Tensor-map arguments require cconv3")
 @pytest.mark.parametrize(
     ("report", "dtype", "pattern"),
     (
@@ -181,7 +179,6 @@ class CopyAsyncPtxTestBase:
         )
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Tensor-map arguments require cconv3")
 class TestG2S(CopyAsyncPtxTestBase):
 
     @staticmethod
@@ -559,7 +556,6 @@ class TestG2S(CopyAsyncPtxTestBase):
         )
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Tensor-map arguments require cconv3")
 class TestS2G(CopyAsyncPtxTestBase):
     def test_l2_cache_hint(self):
         @cl.kernel

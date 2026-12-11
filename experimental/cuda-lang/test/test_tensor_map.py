@@ -6,12 +6,10 @@ import torch
 
 import cuda.lang as cl
 from cuda.lang._exception import TypeCheckingError
-from cuda.tile._cext import cconv_v3_enabled
 from .util import require_blackwell_or_newer, require_hopper_or_newer
 
 
 pytestmark = [
-    pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled"),
     require_hopper_or_newer(),
 ]
 

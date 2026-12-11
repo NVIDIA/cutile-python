@@ -3,10 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 import enum
 import re
+from unittest.mock import patch
 
 import pytest
 import torch
-from cuda.tile._cext import cconv_v3_enabled
 
 
 # example-begin imports
@@ -40,7 +40,6 @@ class MyEnum(enum.Enum):
     BAR = 200
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_enum_kernel_argument():
     @ct.kernel
     def kern(c: ct.Constant, out):
@@ -56,7 +55,6 @@ def test_enum_kernel_argument():
     assert out.tolist() == [0, 1]
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_dtype_kernel_argument():
     @ct.kernel
     def kern(c: ct.Constant, out):
@@ -80,7 +78,6 @@ def test_dtype_kernel_argument():
     assert out.tolist() == [0, 1]
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_none_kernel_argument():
     @ct.kernel
     def kern(c: ct.Constant, out):
@@ -95,7 +92,6 @@ def test_none_kernel_argument():
     assert out.tolist() == 0
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_str_kernel_argument():
     @ct.kernel
     def kern(c: ct.Constant, out):
@@ -114,7 +110,21 @@ def test_str_kernel_argument():
         assert out.tolist() == [0, 1]
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
+@pytest.mark.parametrize("value, expected_version", [
+    (123, 1), (None, 3), ("hello", 3), (MyEnum.FOO, 3), (ct.float32, 3),
+], ids=["int", "none", "str", "enum", "dtype"])
+def test_constant_kernel_argument_calling_convention(value, expected_version):
+    @ct.kernel
+    def kern(c: ct.Constant):
+        pass
+
+    with patch('cuda.tile._compile.compile_tile',
+               side_effect=ct._compile.compile_tile) as mock_compile_tile:
+        ct.launch(torch.cuda.current_stream(), (1,), kern, (value,))
+    [sig] = mock_compile_tile.call_args.args[1]
+    assert sig.calling_convention.version == expected_version
+
+
 def test_str_passed_for_nonconstant_param():
     @ct.kernel
     def kern(x):

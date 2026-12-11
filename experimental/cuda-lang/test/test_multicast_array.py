@@ -10,14 +10,11 @@ import torch.distributed._symmetric_memory as symm_mem
 import cuda.lang as cl
 import cuda.tile as ct
 from cuda.lang.compilation import CallingConvention, KernelSignature
-from cuda.tile._cext import cconv_v3_enabled
-from cuda.tile.compilation._signature import MulticastArrayConstraint
+from cuda.tile.compilation import MulticastArrayConstraint
 
 from .util import compile_kernel
 from .util.ir_utils import make_symbolic_tensor
 
-
-pytestmark = pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires calling convention v3")
 
 _REJECTED = "Unsupported constraint type 'MulticastArrayConstraint'"
 

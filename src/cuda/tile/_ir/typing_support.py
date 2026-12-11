@@ -220,7 +220,7 @@ def dtype_of_constant_scalar(val: bool | int | float) -> DType:
 
 
 def type_of_constant_python_value(val, typing_hooks: TypingHooks) -> Type:
-    kind = classify_constant(val, False)
+    kind = classify_constant(val)
     match kind:
         case None: pass
         case ConstantKind.Bool | ConstantKind.Int | ConstantKind.Float:

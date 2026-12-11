@@ -275,6 +275,19 @@ For ahead-of-time export, tuple parameters use
 :py:class:`cuda.tile.compilation.TupleConstraint` and require the
 ``cutile_python_v2`` calling convention. See :ref:`compilation-callconv`.
 
+Dataclasses
+-----------
+
+Instances of frozen dataclasses can be passed as |kernel| arguments.
+Dataclass fields may be nested and contain supported argument types. 
+A parameter annotated with :py:class:`ct.Constant <cuda.tile.Constant>`
+makes the whole dataclass instance constant, so every field must be representable as
+a compile-time constant.
+
+For ahead-of-time export, dataclass parameters use
+:py:class:`cuda.tile.compilation.DataclassConstraint` and require the
+``cutile_python_v3`` calling convention. See :ref:`compilation-callconv`.
+
 Lists of Arrays
 ---------------
 
@@ -303,6 +316,10 @@ arguments.
 In |tile code|, a multicast array has a dtype, shape, and strides like an array.
 It cannot be used where a non-multicast array is expected, for example by
 :py:func:`cuda.tile.load` or :py:func:`cuda.tile.store`.
+
+For ahead-of-time export, multicast array parameters use
+:py:class:`cuda.tile.compilation.MulticastArrayConstraint` and require the
+``cutile_python_v3`` calling convention. See :ref:`compilation-callconv`.
 
 .. autoclass:: cuda.tile.MulticastArray()
    :members:

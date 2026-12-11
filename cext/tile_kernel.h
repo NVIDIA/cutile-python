@@ -56,7 +56,7 @@ enum class ConstantKind : uint8_t {
     FOREACH_CONSTANT_KIND(CONSTANT_KIND_ENTRY)
 };
 
-std::optional<ConstantKind> classify_constant(PyObject* obj, bool kernel_arg);
+std::optional<ConstantKind> classify_constant(PyObject* obj);
 
 bool is_torch_tensor_subtype(PyTypeObject* ty);
 

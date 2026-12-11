@@ -143,7 +143,7 @@ def _make_fake_launch_argument(
             for item_type in item_types
         )
 
-    if _cext.cconv_v3_enabled() and isinstance(argument_type, DataclassTy):
+    if isinstance(argument_type, DataclassTy):
         cls = argument_type.cls
         item_names = tuple(f.name for f in fields(cls))
         item_types = argument_type.field_types

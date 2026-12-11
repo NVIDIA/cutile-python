@@ -10,14 +10,12 @@ import torch.distributed as dist
 import cuda.tile as ct
 
 from cuda.tile._bytecode import BytecodeVersion
-from cuda.tile._cext import cconv_v3_enabled
 from conftest import requires_tileiras
 from util import get_compute_capability
 from .dist_util import alloc_symmetric_memory, sync_all_ranks, to_multicast_array
 
 pytestmark = [
     requires_tileiras(BytecodeVersion.V_13_5),
-    pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires calling convention v3"),
     pytest.mark.skipif(get_compute_capability() not in ((10, 0), (10, 3), (10, 7)),
                        reason="Multicast ops require sm_100, sm_103 or sm_107"),
 ]

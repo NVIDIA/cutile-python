@@ -4,6 +4,7 @@
 
 import ctypes
 import dataclasses
+import enum
 import re
 from ctypes import (c_char_p, POINTER, c_void_p, c_int, c_uint64, pointer, CFUNCTYPE, c_uint,
                     c_int32, c_float, byref)
@@ -14,7 +15,6 @@ import pytest
 import torch.cuda
 
 import cuda.tile as ct
-from cuda.tile._cext import cconv_v3_enabled
 from cuda.tile._compile import get_sm_arch
 from cuda.tile._exception import TileUnsupportedFeatureError
 from util import get_bytecode
@@ -258,11 +258,10 @@ def kernel_3(args, out):
     ct.scatter(out, (), args.mul * 10 + args.add)
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_export_compat_cutile_python_v3_dataclass():
     sig = ct.compilation.KernelSignature(
         parameters=[
-            ct.compilation._signature.DataclassConstraint.create(
+            ct.compilation.DataclassConstraint.create(
                 Kernel3Args,
                 mul=ct.compilation.ScalarConstraint(ct.int32),
                 add=ct.compilation.ScalarConstraint(ct.float32)),
@@ -283,7 +282,6 @@ def test_export_compat_cutile_python_v3_dataclass():
     assert out.item() == 37.5
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_dataclass_constraint_shorthand():
     cconv = ct.compilation.CallingConvention.cutile_python_v3()
     signature = ct.compilation.KernelSignature(
@@ -291,7 +289,7 @@ def test_dataclass_constraint_shorthand():
         cconv)
 
     assert signature.parameters == (
-        ct.compilation._signature.DataclassConstraint(
+        ct.compilation.DataclassConstraint(
             Kernel3Args,
             [ct.compilation.ConstantConstraint(3),
              ct.compilation.ConstantConstraint(7.5)]),
@@ -323,17 +321,33 @@ def test_tuple_with_v1_raises():
     (ct.compilation.CallingConvention.cutile_python_v1(), "cutile_python_v1"),
     (ct.compilation.CallingConvention.cutile_python_v2(), "cutile_python_v2"),
 ])
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_dataclass_with_old_cconv_raises(cconv, version):
     expected_message = re.escape(f"Dataclass parameters are not supported by calling convention"
                                  f" {version}; version >= 3 is required")
     with pytest.raises(ValueError, match=expected_message):
         ct.compilation.KernelSignature(
-            [ct.compilation._signature.DataclassConstraint(
+            [ct.compilation.DataclassConstraint(
                 Kernel3Args,
                 [ct.compilation.ScalarConstraint(ct.int32),
                  ct.compilation.ScalarConstraint(ct.float32)])],
             cconv)
+
+
+class Color(enum.Enum):
+    RED = 1
+
+
+@pytest.mark.parametrize("cconv", [
+    ct.compilation.CallingConvention.cutile_python_v1(),
+    ct.compilation.CallingConvention.cutile_python_v2(),
+], ids=lambda c: c.name)
+@pytest.mark.parametrize("value", [None, "hello", Color.RED, ct.float32],
+                         ids=["none", "str", "enum", "dtype"])
+def test_non_numeric_constant_with_old_cconv_raises(cconv, value):
+    expected_message = re.escape(f"constants are not supported by calling convention"
+                                 f" {cconv.name}; version >= 3 is required")
+    with pytest.raises(ValueError, match=expected_message):
+        ct.compilation.KernelSignature([value], cconv)
 
 
 @ct.kernel
@@ -342,11 +356,10 @@ def kernel_3_constant_add(args, out):
     ct.scatter(out, (), args.mul * 10 + args.add)
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_dataclass_with_constant_field_constraint():
     sig = ct.compilation.KernelSignature(
         [
-            ct.compilation._signature.DataclassConstraint(
+            ct.compilation.DataclassConstraint(
                 Kernel3Args,
                 [ct.compilation.ScalarConstraint(ct.int32), 123]),
             ct.compilation.ArrayConstraint(ct.float32, 0, index_dtype=ct.int32,

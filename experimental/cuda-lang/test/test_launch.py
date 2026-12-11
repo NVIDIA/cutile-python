@@ -10,8 +10,6 @@ import torch
 import pytest
 import cuda.core
 
-from cuda.tile._cext import cconv_v3_enabled
-
 
 def test_too_many_kwargs():
     @cl.kernel()
@@ -65,7 +63,6 @@ def test_cuda_core_buffer_torch_view_kernel_arg():
     assert torch.from_dlpack(buffer).view(torch.float32).tolist() == expected
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_dataclass_kernel_arg():
     @dataclass(frozen=True)
     class KernelArgs:

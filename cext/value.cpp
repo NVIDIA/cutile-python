@@ -621,7 +621,7 @@ BorrowedValue borrowed_value_from_pyobject(PyObject* pyobj) {
     if (PyTuple_CheckExact(pyobj))
         return BorrowedValue::from_pytuple(pyobj);
 
-    std::optional<ConstantKind> ck = classify_constant(pyobj, false);
+    std::optional<ConstantKind> ck = classify_constant(pyobj);
     if (ck.has_value()) {
         switch (*ck) {
         case ConstantKind::None_: return BorrowedValue::none();

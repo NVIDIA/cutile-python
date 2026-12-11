@@ -17,7 +17,6 @@ from cuda.tile._annotated_function import get_annotated_function
 from cuda.tile._cext import (
     CallingConvention,
     TileDispatcher,
-    cconv_v3_enabled,
     get_parameter_constraints_from_pyargs,
 )
 from cuda.lang import _compile_host
@@ -411,7 +410,6 @@ def test_kernel_launch_tuple_argument():
     assert output.item() == 42
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_kernel_launch_dataclass_argument():
     @dataclass(frozen=True)
     class Pair:

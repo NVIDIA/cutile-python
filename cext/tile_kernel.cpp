@@ -191,16 +191,10 @@ namespace { union ArraySpecializationBits {
 
 static_assert(sizeof(ArraySpecializationBits) == 8);
 
-#ifdef CUDA_TILE_ENABLE_DEV_FEATURES
-#define ENABLE_CCONV_V3
-#endif
-
 enum class CallConvVersion {
     CutilePython_V1 = 1,
     CutilePython_V2 = 2,
-#ifdef ENABLE_CCONV_V3
     CutilePython_V3 = 3,
-#endif
 };
 
 namespace { struct CallingConvention {
@@ -272,22 +266,18 @@ static PyObject* CallingConvention_cutile_python_v2(PyObject*, PyObject*) {
     return get_cached_cconv(CallConvVersion::CutilePython_V2, &c);
 }
 
-#ifdef ENABLE_CCONV_V3
 static PyObject* CallingConvention_cutile_python_v3(PyObject*, PyObject*) {
     static OncePointer<PyObject> c;
     return get_cached_cconv(CallConvVersion::CutilePython_V3, &c);
 }
-#endif
 
 static PyPtr parse_cutile_python_calling_convention(const char* s) {
     if (s[0] == '1' && !s[1])
         return get_cconv(CallConvVersion::CutilePython_V1);
     if (s[0] == '2' && !s[1])
         return get_cconv(CallConvVersion::CutilePython_V2);
-#ifdef ENABLE_CCONV_V3
     if (s[0] == '3' && !s[1])
         return get_cconv(CallConvVersion::CutilePython_V3);
-#endif
     return {};
 }
 
@@ -317,13 +307,11 @@ static PyMethodDef CallingConvention_methods[] = {
         "--\n\n"
         "Returns the ``cutile_python_v2`` calling convention.\n\n"
     },
-#ifdef ENABLE_CCONV_V3
     {"cutile_python_v3", CallingConvention_cutile_python_v3, METH_NOARGS | METH_STATIC,
        "cutile_python_v3()\n"
         "--\n\n"
         "Returns the ``cutile_python_v3`` calling convention.\n\n"
     },
-#endif
     {}  // sentinel
 };
 
@@ -531,9 +519,7 @@ namespace { struct DataclassInfo : SimpleRefcount<DataclassInfo> {
 struct AggregateArgType {
     enum Kind {
         Tuple,
-#ifdef ENABLE_CCONV_V3
         Dataclass
-#endif
     };
 
     Kind kind;
@@ -544,10 +530,8 @@ struct AggregateArgType {
         switch (kind) {
         case Kind::Tuple:
             return true;
-#ifdef ENABLE_CCONV_V3
         case Kind::Dataclass:
             return dataclass_info->dataclass == other.dataclass_info->dataclass;
-#endif
         }
         CHECK(false);
     }
@@ -916,7 +900,7 @@ static PyObject* foreign_dtype_object_to_native(PyObject* self, PyObject* object
 }
 
 
-std::optional<ConstantKind> classify_constant(PyObject* obj, bool kernel_arg) {
+std::optional<ConstantKind> classify_constant(PyObject* obj) {
     if (PyBool_Check(obj))
         return ConstantKind::Bool;
 
@@ -925,10 +909,6 @@ std::optional<ConstantKind> classify_constant(PyObject* obj, bool kernel_arg) {
 
     if (PyFloat_Check(obj))
         return ConstantKind::Float;
-
-#ifndef ENABLE_CCONV_V3
-    if (!kernel_arg) {
-#endif
 
     if (obj == Py_None)
         return ConstantKind::None_;
@@ -945,20 +925,11 @@ std::optional<ConstantKind> classify_constant(PyObject* obj, bool kernel_arg) {
     if (map_foreign_dtype_object(obj).has_value())
         return ConstantKind::ForeignDType;
 
-#ifndef ENABLE_CCONV_V3
-    }
-#endif
-
     return std::nullopt;
 }
 
-static PyObject* py_classify_constant(PyObject* self, PyObject* args) {
-    PyObject* obj;
-    int kernel_arg;
-    if (!PyArg_ParseTuple(args, "Op", &obj, &kernel_arg))
-        return nullptr;
-
-    std::optional<ConstantKind> res = classify_constant(obj, kernel_arg);
+static PyObject* py_classify_constant(PyObject* self, PyObject* obj) {
+    std::optional<ConstantKind> res = classify_constant(obj);
     if (!res.has_value())
         return Py_NewRef(Py_None);
 
@@ -999,18 +970,14 @@ static std::optional<PythonArgKind> classify_nonconstant_arg(PyObject* arg) {
     if (PyObject_HasAttrString(arg, kTensorMapBytesAttr))
         return PythonArgKind::TensorMap;
 
-#ifdef ENABLE_CCONV_V3
     if (try_classify_stream_type(Py_TYPE(arg)).has_value())
         return PythonArgKind::Stream;
-#endif
 
     if (PyObject_HasAttrString(arg, kFakeArrayDTypeAttr))
         return PythonArgKind::FakeArray;
 
-#ifdef ENABLE_CCONV_V3
     if (PyObject_HasAttrString(arg, kFakePointerDTypeAttr))
         return PythonArgKind::FakePointer;
-#endif
 
     if (PyObject_HasAttr(arg, g___dlpack___pyunicode))
         return PythonArgKind::DlpackArray;
@@ -1076,7 +1043,6 @@ using ProfileMap = HashMap<ProfileMapKey, int /*dummy*/>;
 
 
 
-#ifdef ENABLE_CCONV_V3
 static Status get_dataclass_field_names(PyObject* cls, Vec<PyPtr>* field_names) {
     PyPtr fields = steal(PyObject_GetAttr(cls, g___dataclass_fields___pyunicode));
     if (!fields) return ErrorRaised;
@@ -1109,7 +1075,6 @@ static RefPtr<DataclassInfo> get_dataclass_info(PyTypeObject* ty) {
     cache->insert(cls_ref, info);
     return info;
 }
-#endif  // ENABLE_CCONV_V3
 
 
 namespace {struct AggregateArgInfo {
@@ -2244,14 +2209,7 @@ static PyPtr make_constant_constraint(PyObject* value) {
 
 static PyPtr parse_tensor_map_constraint(ConstantCursor&,
         CallConvVersion* minimum_cconv) {
-#ifdef ENABLE_CCONV_V3
     require_min_cconv(minimum_cconv, CallConvVersion::CutilePython_V3);
-#else
-    (void)minimum_cconv;
-    raise(PyExc_NotImplementedError,
-          "Tensor-map kernel arguments require calling convention v3");
-    return {};
-#endif
 
     PyObject* signature_module = get_signature_module();
     if (!signature_module) return {};
@@ -2405,7 +2363,9 @@ static Status extract_string_constant(PyObject* pyobj, Vec<int64_t>* constants,
 }
 
 static PyPtr parse_identity_constant_constraint(ConstantCursor& cursor,
-                                                const Vec<PyObject*>& identity_constants) {
+                                                const Vec<PyObject*>& identity_constants,
+                                                CallConvVersion* minimum_cconv) {
+    require_min_cconv(minimum_cconv, CallConvVersion::CutilePython_V3);
     return make_constant_constraint(
             parse_identity_constant_value(cursor, identity_constants));
 }
@@ -2847,7 +2807,6 @@ static Status extract_cuda_args(const DriverApi* driver,
 
 static PyPtr parse_pointer_constraint(
         ConstantCursor& cursor, CallConvVersion* minimum_cconv) {
-#ifdef ENABLE_CCONV_V3
     require_min_cconv(minimum_cconv, CallConvVersion::CutilePython_V3);
     PyObject* dtype = dtype_to_pyobject(DType{static_cast<uint32_t>(cursor.next())});
     if (!dtype) return {};
@@ -2855,37 +2814,22 @@ static PyPtr parse_pointer_constraint(
     if (!signature_module) return {};
     return steal(PyObject_CallMethod(
             signature_module, "PointerConstraint", "(O)", dtype));
-#else
-    (void)cursor;
-    (void)minimum_cconv;
-    raise(PyExc_NotImplementedError,
-          "pointer constraints require calling convention version 3");
-    return {};
-#endif
 }
 
 
 static PyPtr parse_stream_constraint(CallConvVersion* minimum_cconv) {
-#ifdef ENABLE_CCONV_V3
     require_min_cconv(minimum_cconv, CallConvVersion::CutilePython_V3);
     PyObject* signature_module = get_signature_module();
     if (!signature_module) return {};
     PyPtr constraint_class = getattr(signature_module, "StreamConstraint");
     if (!constraint_class) return {};
     return steal(PyObject_CallNoArgs(constraint_class.get()));
-#else
-    (void)minimum_cconv;
-    raise(PyExc_NotImplementedError,
-          "stream constraints require calling convention version 3");
-    return {};
-#endif
 }
 
 
 static PyPtr parse_multicast_array_constraint(ConstantCursor& cursor,
                                               const ArrayAnnotation& annotation,
                                               CallConvVersion* minimum_cconv) {
-#ifdef ENABLE_CCONV_V3
     require_min_cconv(minimum_cconv, CallConvVersion::CutilePython_V3);
     PyPtr array = parse_array_constraint(cursor,
                                          annotation.index_bitwidth,
@@ -2899,14 +2843,6 @@ static PyPtr parse_multicast_array_constraint(ConstantCursor& cursor,
     PyPtr constraint_class = getattr(signature_module, "MulticastArrayConstraint");
     if (!constraint_class) return {};
     return steal(PyObject_CallOneArg(constraint_class.get(), array.get()));
-#else
-    (void)cursor;
-    (void)annotation;
-    (void)minimum_cconv;
-    raise(PyExc_NotImplementedError,
-          "multicast array arguments require calling convention version 3");
-    return {};
-#endif
 }
 
 
@@ -2924,9 +2860,10 @@ static PyPtr parse_element_constraint(
     case ParameterKind::ConstantFloat:
         return parse_float_constant_constraint(cursor);
     case ParameterKind::ConstantNone:
+        require_min_cconv(minimum_cconv, CallConvVersion::CutilePython_V3);
         return make_constant_constraint(Py_None);
     case ParameterKind::IdentityConstant:
-        return parse_identity_constant_constraint(cursor, identity_constants);
+        return parse_identity_constant_constraint(cursor, identity_constants, minimum_cconv);
     case ParameterKind::Array:
         return parse_array_constraint(cursor,
                                       annotation.array.index_bitwidth,
@@ -2969,7 +2906,6 @@ static PyPtr create_tuple_constraint(PyObject* items_list) {
     return steal(PyObject_CallOneArg(constraint_class.get(), items_list));
 }
 
-#ifdef ENABLE_CCONV_V3
 static PyPtr create_dataclass_constraint(PyObject* dataclass, PyObject* items_list) {
     PyObject* signature_module = get_signature_module();
     if (!signature_module) return {};
@@ -2978,7 +2914,6 @@ static PyPtr create_dataclass_constraint(PyObject* dataclass, PyObject* items_li
     return steal(PyObject_CallFunctionObjArgs(constraint_class.get(),
                                               dataclass, items_list, nullptr));
 }
-#endif
 
 static PyPtr parse_param_constraint(
         ConstantCursor& cursor,
@@ -3004,12 +2939,10 @@ static PyPtr parse_param_constraint(
         case AggregateArgType::Tuple:
             require_min_cconv(minimum_cconv, CallConvVersion::CutilePython_V2);
             return create_tuple_constraint(items_list.get());
-#ifdef ENABLE_CCONV_V3
         case AggregateArgType::Dataclass:
             require_min_cconv(minimum_cconv, CallConvVersion::CutilePython_V3);
             return create_dataclass_constraint(pk.agg_type.dataclass_info->dataclass.get(),
                                                items_list.get());
-#endif
         }
         CHECK(false);
     }
@@ -3556,24 +3489,20 @@ static Status stage_list_args_on_stream(const DriverApi* driver,
     return OK;
 }
 
-#ifdef ENABLE_CCONV_V3
 static bool is_dataclass(PyTypeObject* ty) {
     return PyObject_HasAttr(reinterpret_cast<PyObject*>(ty),
                             g___dataclass_fields___pyunicode);
 }
-#endif
 
 static Result<std::optional<AggregateArgType>> classify_aggregate_type(PyTypeObject* ty) {
     if (ty == nullptr) {
         return {std::nullopt};
     } else if (ty == &PyTuple_Type) {
         return {{{ AggregateArgType::Tuple, {} }}};
-#ifdef ENABLE_CCONV_V3
     } else if (is_dataclass(ty)) {
         RefPtr<DataclassInfo> info = get_dataclass_info(ty);
         if (!info) return ErrorRaised;
         return {{{ AggregateArgType::Dataclass, std::move(info) }}};
-#endif
     } else {
         return {std::nullopt};
     }
@@ -3622,13 +3551,11 @@ static ErrorRaised_t raise_invalid_kernel_arg_type_impl(
         case AggregateArgType::Tuple:
             builder.append_many("item #", path[i].item_idx, " of ");
             break;
-#ifdef ENABLE_CCONV_V3
         case AggregateArgType::Dataclass:
             CHECK(path[i].item_idx < agg_type->dataclass_info->field_names.size());
             builder.append_many("field '", agg_type->dataclass_info->field_names[path[i].item_idx],
                                 "' of ");
             break;
-#endif
         }
     }
     builder.append_many("kernel argument #", path[0].item_idx, ": ", message);
@@ -3659,7 +3586,7 @@ get_pyarg_kinds(const Vec<PyTypeObject*>& pyarg_types_depth_first,
     for (size_t i = 0; i < n; ++i) {
         PyObject* obj = leaf_pyarg_objs[i];
         if (flat_param_annotations[i]->constant) {
-            std::optional<ConstantKind> kind = classify_constant(obj, true);
+            std::optional<ConstantKind> kind = classify_constant(obj);
             if (!kind.has_value()) {
                 return raise_invalid_kernel_arg_type(
                         pyarg_types_depth_first, agg_types, i,
@@ -3676,7 +3603,7 @@ get_pyarg_kinds(const Vec<PyTypeObject*>& pyarg_types_depth_first,
                             "'", Py_TYPE(obj)->tp_name, "' is a subclass of 'tuple'."
                             " Only plain tuples are accepted.");
                 }
-                if (classify_constant(obj, true).has_value()) {
+                if (classify_constant(obj).has_value()) {
                     return raise_invalid_kernel_arg_type(
                             pyarg_types_depth_first, agg_types, i,
                             "Objects of type '", Py_TYPE(obj)->tp_name, "' are only accepted"
@@ -3890,7 +3817,6 @@ static void gather_leaf_pyargs(const Vec<PyObject*>& pyarg_objs_breadth_first,
         leaf_pyarg_objs->push_back(pyarg_objs_breadth_first[i]);
 }
 
-#ifdef ENABLE_CCONV_V3
 static Status expand_dataclass_instance(PyObject* arg, const DataclassInfo& info,
                                         Vec<PyObject*>* pyarg_objs_breadth_first,
                                         Vec<PyTypeObject*>* pyarg_types_breadth_first,
@@ -3906,7 +3832,6 @@ static Status expand_dataclass_instance(PyObject* arg, const DataclassInfo& info
     pyarg_types_breadth_first->push_back(nullptr);
     return OK;
 }
-#endif
 
 static Status expand_aggregate_arg(
         PyObject* arg,
@@ -3922,11 +3847,9 @@ static Status expand_aggregate_arg(
                                     pyarg_objs_breadth_first,
                                     pyarg_types_breadth_first);
         return OK;
-#ifdef ENABLE_CCONV_V3
     case AggregateArgType::Dataclass:
         return expand_dataclass_instance(arg, *agg_type.dataclass_info,
                 pyarg_objs_breadth_first, pyarg_types_breadth_first, pyarg_refs);
-#endif
     }
     CHECK(false);
 }
@@ -5913,17 +5836,8 @@ static PyObject* dev_features_enabled(PyObject*, PyObject*) {
 #endif
 }
 
-static PyObject* cconv_v3_enabled(PyObject*, PyObject*) {
-#ifdef ENABLE_CCONV_V3
-    Py_RETURN_TRUE;
-#else
-    Py_RETURN_FALSE;
-#endif
-}
-
 static PyMethodDef functions[] = {
     {"dev_features_enabled", dev_features_enabled, METH_NOARGS, nullptr},
-    {"cconv_v3_enabled", cconv_v3_enabled, METH_NOARGS, nullptr},
     {"launch", reinterpret_cast<PyCFunction>(cuda_tile_launch),
         METH_FASTCALL | METH_KEYWORDS, LAUNCH_SIGNATURE "\n"
         "--\n\n"
@@ -5936,7 +5850,7 @@ static PyMethodDef functions[] = {
     },
     {"get_parameter_constraints_from_pyargs", get_parameter_constraints_from_pyargs,
       METH_VARARGS, ""},
-    {"classify_constant", py_classify_constant, METH_VARARGS,
+    {"classify_constant", py_classify_constant, METH_O,
       "Classify a constant Python value into a ConstantKind"},
     {"_tensor_map_tiled", py_tensor_map_tiled, METH_VARARGS,
       "Create a tiled CUDA tensor-map descriptor."},

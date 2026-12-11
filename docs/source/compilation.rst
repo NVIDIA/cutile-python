@@ -51,9 +51,13 @@ constraint:
 
 .. autoclass:: cuda.tile.compilation.ArrayConstraint
 
+.. autoclass:: cuda.tile.compilation.MulticastArrayConstraint
+
 .. autoclass:: cuda.tile.compilation.ListConstraint
 
 .. autoclass:: cuda.tile.compilation.TupleConstraint
+
+.. autoclass:: cuda.tile.compilation.DataclassConstraint
 
 .. autoclass:: cuda.tile.compilation.ConstantConstraint
 
@@ -72,18 +76,28 @@ A calling convention defines three aspects of the binary interface provided by a
 *   The name mangling algorithm used to automatically derive a symbol name from the kernel's
     function name and a kernel signature.
 
-Two calling conventions are available: ``cutile_python_v1`` and ``cutile_python_v2``.
-Both pass binary kernel arguments in the same order as the kernel parameters are declared
+Three calling conventions are available: ``cutile_python_v1``, ``cutile_python_v2``
+and ``cutile_python_v3``.
+All of them pass binary kernel arguments in the same order as the kernel parameters are declared
 in the Python kernel function, except that parameters annotated with
 :py:class:`ct.Constant <cuda.tile.Constant>` are omitted.
 ``cutile_python_v2`` extends ``cutile_python_v1`` with support for tuple parameters
 (:py:class:`TupleConstraint`) and static shapes (the ``shape_constant`` field of
-:py:class:`ArrayConstraint`). New code should use ``cutile_python_v2``.
+:py:class:`ArrayConstraint`).
+``cutile_python_v3`` extends ``cutile_python_v2`` with support for dataclass parameters
+(:py:class:`DataclassConstraint`), multicast array parameters
+(:py:class:`MulticastArrayConstraint`), and constants that are ``None``, strings,
+enum members or dtypes (:py:class:`ConstantConstraint`).
+
+When a kernel is compiled just in time, the oldest calling convention that supports
+its arguments is used.
 
 The following table lists the supported parameter constraints and their binary formats.
-Constraints marked |v2only| require ``cutile_python_v2``.
+Constraints marked |sinceV2| require ``cutile_python_v2`` or later;
+constraints marked |sinceV3| require ``cutile_python_v3``.
 
-.. |v2only| replace:: :sup:`v2`
+.. |sinceV2| replace:: :sup:`v2`
+.. |sinceV3| replace:: :sup:`v3`
 
 .. list-table:: Parameter Constraints and their Binary Formats.
     :header-rows: 1
@@ -104,7 +118,7 @@ Constraints marked |v2only| require ``cutile_python_v2``.
         The type of shape and stride arguments is determined by the ``index_dtype`` field of the
         constraint:
 
-        The ``shape_constant`` field |v2only| requires ``cutile_python_v2``.
+        The ``shape_constant`` field |sinceV2| requires ``cutile_python_v2`` or later.
 
         .. list-table::
             :header-rows: 1
@@ -121,6 +135,10 @@ Constraints marked |v2only| require ``cutile_python_v2``.
             * - :py:data:`ct.int64 <cuda.tile.int64>`
               - ``int64_t``
 
+    * - :py:class:`MulticastArrayConstraint` |sinceV3|
+      - Passed in the same format as the :py:class:`ArrayConstraint`. 
+        The first argument is the multicast pointer to the base of the array's data.
+
     * - :py:class:`ListConstraint` with an :py:class:`ArrayConstraint` element
       - Passed as two arguments: a device pointer to the base of the list data and an ``int32_t``
         denoting the length of the list. The base pointer must point to an 8-byte aligned
@@ -133,7 +151,7 @@ Constraints marked |v2only| require ``cutile_python_v2``.
         Even though 64-bit integers are always used for the shape and the strides,
         they are truncated to the ``index_dtype`` of the element constraint.
 
-    * - :py:class:`TupleConstraint` |v2only|
+    * - :py:class:`TupleConstraint` |sinceV2|
       - The tuple's elements are passed as consecutive arguments, as if each element were
         an individual top-level parameter. The binary format of each element follows the same
         rules as its corresponding constraint type. Elements may be scalars, arrays,
@@ -146,8 +164,15 @@ Constraints marked |v2only| require ``cutile_python_v2``.
         leaf elements of the :py:class:`TupleConstraint` must be
         :py:class:`ConstantConstraint`.
 
+    * - :py:class:`DataclassConstraint` |sinceV3|
+      - The dataclass fields are passed as consecutive arguments, in the order they are declared
+        in the dataclass. Constant fields are omitted and nested tuples and
+        dataclasses are flattened recursively.
+
     * - :py:class:`ConstantConstraint`
       - Omitted from the launch arguments.
+        A constant whose value is ``None``, a string, an enum member or a dtype |sinceV3|
+        requires ``cutile_python_v3``.
 
 
 Calling conventions are represented by the :py:class:`CallingConvention` class:

@@ -13,16 +13,13 @@ import torch
 import torch.distributed._symmetric_memory as symm_mem
 
 import cuda.tile as ct
-from cuda.tile.compilation import CallingConvention, KernelSignature
-from cuda.tile.compilation._signature import MulticastArrayConstraint
+from cuda.tile.compilation import CallingConvention, KernelSignature, MulticastArrayConstraint
 from cuda.tile._bytecode import BytecodeVersion
-from cuda.tile._cext import cconv_v3_enabled
 from conftest import requires_tileiras
 from util import filecheck, get_bytecode, is_ampere_or_ada
 
 
 pytestmark = [
-    pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires calling convention v3"),
     requires_tileiras(BytecodeVersion.V_13_5),
 ]
 

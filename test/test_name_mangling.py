@@ -9,26 +9,18 @@ from typing import Any
 import pytest
 
 import cuda.tile as ct
-from cuda.tile._cext import cconv_v3_enabled
 from cuda.tile._memory_model import MemorySpace
 from cuda.tile.compilation import (
     mangle_kernel_name, demangle_kernel_name, KernelSignature, ScalarConstraint, ArrayConstraint,
-    ListConstraint, TupleConstraint, CallingConvention
-)
-
-# FIXME: import from `cuda.tile.compilation` when cconv_v3_enabled() guard is removed
-from cuda.tile.compilation._signature import (
-    DataclassConstraint,
+    ListConstraint, TupleConstraint, CallingConvention, DataclassConstraint,
     MulticastArrayConstraint,
-    PointerConstraint,
-    StreamConstraint,
 )
+from cuda.tile.compilation._signature import PointerConstraint, StreamConstraint
 
 from cuda.tile._datatype import (bool_, uint8, uint16, uint32, uint64, int8, int16, int32, int64,
                                  float16, float32, float64, bfloat16, tfloat32,
                                  float8_e4m3fn, float8_e5m2, float8_e8m0fnu)
-from cuda.tile.compilation._name_mangling import _mangle_string, _demangle_string, _Cursor, \
-    _demangle_kernel_name
+from cuda.tile.compilation._name_mangling import _mangle_string, _demangle_string, _Cursor
 
 _SIMPLE_2D = ArrayConstraint(float32, 2, index_dtype=int32, stride_lower_bound_incl=0,
                              alias_groups=(), may_alias_internally=False)
@@ -287,7 +279,6 @@ def test_name_mangling_cutile_python_v2(parameters, expected_suffix):
     assert demangled_name == func_name
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 @pytest.mark.parametrize("suffix, match", [
     pytest.param("AmSi32", "Expected ndim integer", id="non_array"),
     pytest.param("Am1f32", "version >= 3", id="cconv_v2"),
@@ -521,8 +512,7 @@ class MyEnum(Enum):
         "_T2Am2f32_3l0Si32",
         id="tuple_with_multicast_array",
     ),
-] if cconv_v3_enabled() else [])
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
+])
 def test_name_mangling_cutile_python_v3(parameters, expected_suffix):
     func_name = "my_kernel"
     cconv = CallingConvention.cutile_python_v3()
@@ -530,38 +520,33 @@ def test_name_mangling_cutile_python_v3(parameters, expected_suffix):
     expected = func_name + "_K" + cconv.code + expected_suffix
     mangled = mangle_kernel_name(func_name, sig)
     assert mangled == expected, f"Expected {expected!r}, got {mangled!r}"
-    # TODO: change to public demangle_kernel_name() once cconv_v3_enabled() guard is removed
-    allowed_dataclasses = [DClassTwoFields, DClassOneField,
-                           First.Second, First.Third, _LOCAL_DCLASS]
-    allowed_enums = [MyEnum]
-    demangled_name, demangled_sig = _demangle_kernel_name(
-            mangled, None, allowed_dataclasses, allowed_enums)
+    demangled_name, demangled_sig = demangle_kernel_name(
+            mangled,
+            allowed_dataclasses=[DClassTwoFields, DClassOneField,
+                                 First.Second, First.Third, _LOCAL_DCLASS],
+            allowed_enums=[MyEnum])
     assert demangled_name == func_name
     assert demangled_sig.parameters == sig.parameters
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_demangle_pointer_not_allowed_raises():
     symbol = "my_kernel_Kt2_Pi32_Pf32_Pu8"
     with pytest.raises(ValueError, match="version >= 3"):
-        _demangle_kernel_name(symbol, None, allowed_dataclasses=[], allowed_enums=[])
+        demangle_kernel_name(symbol)
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_demangle_stream_not_allowed_raises():
     symbol = "my_kernel_Kt2_R"
     with pytest.raises(ValueError, match="version >= 3"):
-        _demangle_kernel_name(symbol, None, allowed_dataclasses=[], allowed_enums=[])
+        demangle_kernel_name(symbol)
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_demangle_dataclass_with_v2_raises():
     symbol = f"my_kernel_Kt2_D{_MOD}DClassOneField_z1Si32"
     with pytest.raises(ValueError, match="version >= 3"):
-        _demangle_kernel_name(symbol, None, allowed_dataclasses=[DClassOneField], allowed_enums=[])
+        demangle_kernel_name(symbol, allowed_dataclasses=[DClassOneField])
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_demangle_dataclass_class_not_allowed_raises():
     symbol = f"my_kernel_Kt2_D{_MOD}DClassOneField_z1Si32"
     with pytest.raises(ValueError, match="not found in the 'allowed_dataclasses' list"):

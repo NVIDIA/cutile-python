@@ -130,7 +130,7 @@ class ConstantKind(enum.Enum):
     ...
 
 
-def classify_constant(value, kernel_arg, /) -> ConstantKind | None:
+def classify_constant(value, /) -> ConstantKind | None:
     ...
 
 
@@ -147,10 +147,6 @@ def foreign_dtype_object_to_native(foreign, /):
 
 
 def dev_features_enabled():
-    ...
-
-
-def cconv_v3_enabled():
     ...
 
 
@@ -188,6 +184,10 @@ class CallingConvention:
 
     @staticmethod
     def cutile_python_v2() -> "CallingConvention":
+        ...
+
+    @staticmethod
+    def cutile_python_v3() -> "CallingConvention":
         ...
 
     @staticmethod

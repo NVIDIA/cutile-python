@@ -13,7 +13,6 @@ import torch.distributed._symmetric_memory as symm_mem
 import numpy as np
 
 import cuda.tile as ct
-from cuda.tile._cext import cconv_v3_enabled
 from cuda.tile._exception import TileTypeError
 from cuda.tile.compilation import CallingConvention
 from cuda.tile._bytecode.version import BytecodeVersion
@@ -1630,7 +1629,6 @@ class _FakeHandle:
 
 
 @requires_tileiras(BytecodeVersion.V_13_5)
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires calling convention v3")
 class TestMulticastMLIR(MLIRTestBase):
 
     def release_reduce_after_store(X, Y, _n: int):

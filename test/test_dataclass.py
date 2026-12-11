@@ -13,7 +13,6 @@ import cuda.tile as ct
 import torch
 
 from cuda.tile import TileTypeError
-from cuda.tile._cext import cconv_v3_enabled
 from cuda.tile._exception import TypeCheckingError
 from cuda.tile._execution import static_def
 
@@ -783,7 +782,6 @@ def test_binary_arithmetic_dunder_conditionally_implemented():
     assert x.item() == 19
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_dataclass_instance_as_kernel_arg():
     @dataclass(frozen=True)
     class KernelArg:
@@ -801,7 +799,6 @@ def test_dataclass_instance_as_kernel_arg():
     assert x.tolist() == [[0.0, 0.0, 0.0], [0.0, 0.0, 5.0], [0.0, 0.0, 0.0]]
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_dataclass_instance_as_constant_kernel_arg():
     @dataclass(frozen=True)
     class ConstKernelArg:
@@ -818,7 +815,6 @@ def test_dataclass_instance_as_constant_kernel_arg():
     assert x.tolist() == [[0.0, 0.0, 0.0], [0.0, 0.0, 5.0], [0.0, 0.0, 0.0]]
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_reject_nonfrozen_kernel_arg():
     @dataclass
     class NonFrozenArg:
@@ -833,7 +829,6 @@ def test_reject_nonfrozen_kernel_arg():
         ct.launch(torch.cuda.current_stream(), (1,), kern, (x, NonFrozenArg(3)))
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_tuple_of_dataclasses_as_kernel_arg():
     @dataclass(frozen=True)
     class Arg:
@@ -850,7 +845,6 @@ def test_tuple_of_dataclasses_as_kernel_arg():
     assert x.tolist() == [12.5, 34.5]
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_tuple_of_dataclass_and_array_as_kernel_arg():
     @dataclass(frozen=True)
     class Arg:
@@ -867,7 +861,6 @@ def test_tuple_of_dataclass_and_array_as_kernel_arg():
     assert x.item() == 30.5
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_dataclass_with_tuple_component_as_kernel_arg():
     @dataclass(frozen=True)
     class Arg:
@@ -883,7 +876,6 @@ def test_dataclass_with_tuple_component_as_kernel_arg():
     assert x.tolist() == [[0, 0, 0], [0, 0, 7], [0, 0, 0]]
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_dataclass_with_list_of_arrays_as_kernel_arg():
     @dataclass(frozen=True)
     class Arg:
@@ -902,7 +894,6 @@ def test_dataclass_with_list_of_arrays_as_kernel_arg():
     assert y.item() == 5.0
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_dataclass_with_dataclass_components_as_kernel_arg():
     # Two sibling dataclasses of *different* types, expanded in the same (nested) round.
     @dataclass(frozen=True)
@@ -933,7 +924,6 @@ def test_dataclass_with_dataclass_components_as_kernel_arg():
     assert x.tolist() == [30.5, 5400.25]
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_two_top_level_dataclass_args():
     @dataclass(frozen=True)
     class First:
@@ -957,7 +947,6 @@ def test_two_top_level_dataclass_args():
     assert x.tolist() == [30.5, 5400.25]
 
 
-@pytest.mark.skipif(not cconv_v3_enabled(), reason="Requires cconv3 enabled")
 def test_unsupported_type_in_dataclass_field():
     @ct.kernel
     def kern(x):

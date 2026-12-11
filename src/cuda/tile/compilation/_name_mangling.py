@@ -17,7 +17,7 @@ from cuda.tile._datatype import DType, bool_, uint8, uint16, uint32, uint64, int
     tfloat32
 from cuda.tile._memory_model import MemorySpace
 from .._cext import (
-    CallingConvention, classify_constant, ConstantKind, cconv_v3_enabled, float4_e2m1fn_x2,
+    CallingConvention, classify_constant, ConstantKind, float4_e2m1fn_x2,
 )
 
 
@@ -47,8 +47,12 @@ class GlobalProvider(Protocol[T]):
         ...
 
 
-def demangle_kernel_name(symbol: str) -> tuple[str, KernelSignature]:
-    return _demangle_kernel_name(symbol, None, allowed_dataclasses=[], allowed_enums=[])
+def demangle_kernel_name(symbol: str,
+                         *,
+                         allowed_dataclasses: Iterable[type] | GlobalProvider[type] = (),
+                         allowed_enums: Iterable[type[Enum]] | GlobalProvider[type[Enum]] = (),
+                         ) -> tuple[str, KernelSignature]:
+    return _demangle_kernel_name(symbol, None, allowed_dataclasses, allowed_enums)
 
 
 @dataclass(frozen=True)
@@ -213,7 +217,7 @@ def _mangle_constraint(p: ParameterConstraint, alias_group_map: dict[str, int],
     elif isinstance(p, StreamConstraint):
         return "R"
     elif isinstance(p, ConstantConstraint):
-        kind = classify_constant(p.value, True)
+        kind = classify_constant(p.value)
         assert kind is not None  # validated in ConstantConstraint.__post_init__()
         match kind:
             case ConstantKind.Bool:
@@ -228,7 +232,6 @@ def _mangle_constraint(p: ParameterConstraint, alias_group_map: dict[str, int],
             case ConstantKind.String:
                 return "Cs_" + _mangle_string(p.value)
             case ConstantKind.Enum:
-                assert cconv_v3_enabled()
                 return "Ce_" + _mangle_enum_constant(p.value, collected_globals)
             case ConstantKind.NativeDType:
                 return "Cd_" + _mangle_dtype(p.value)
@@ -245,21 +248,21 @@ def _demangle_constraint(cursor: _Cursor,
                       "Expected a constraint starting with a capital letter")
     if c == "A":
         # "Am" is a multicast array; a plain array continues with its ndim
-        multicast = cconv_v3_enabled() and cursor.read("m") is not None
+        multicast = cursor.read("m") is not None
         array = _demangle_array_constraint(cursor, alias_group_demangler)
         return MulticastArrayConstraint(array) if multicast else array
     elif c == "L":
         return _demangle_list_constraint(cursor, alias_group_demangler, allowed_globals)
     elif c == "T":
         return _demangle_tuple_constraint(cursor, alias_group_demangler, allowed_globals)
-    elif c == "D" and cconv_v3_enabled():
+    elif c == "D":
         return _demangle_dataclass_constraint(cursor, alias_group_demangler, allowed_globals)
     elif c == "S":
         dtype = _demangle_dtype(cursor)
         return ScalarConstraint(dtype)
-    elif c == "M" and cconv_v3_enabled():
+    elif c == "M":
         return TensorMapConstraint()
-    elif c == "P" and cconv_v3_enabled():
+    elif c == "P":
         space = cursor.read("[0-9]+")
         if space is None:
             memory_space = MemorySpace.GENERIC
@@ -270,7 +273,7 @@ def _demangle_constraint(cursor: _Cursor,
                 raise orig_cursor.make_error(f"Invalid memory space code {space}")
         dtype = _demangle_dtype(cursor)
         return PointerConstraint(dtype, memory_space)
-    elif c == "R" and cconv_v3_enabled():
+    elif c == "R":
         return StreamConstraint()
     elif c == "B":
         return ConstantConstraint(bool(int(cursor.expect("[01]", "Expected 0 or 1"))))
@@ -280,13 +283,13 @@ def _demangle_constraint(cursor: _Cursor,
         i = int(cursor.expect("[0-9a-f]{16}", "Expected 16 hex digits"), base=16)
         [f] = struct.unpack("<d", struct.pack("<Q", i))
         return ConstantConstraint(f)
-    elif c == "Cn_" and cconv_v3_enabled():
+    elif c == "Cn_":
         return ConstantConstraint(None)
-    elif c == "Cs_" and cconv_v3_enabled():
+    elif c == "Cs_":
         return ConstantConstraint(_demangle_string(cursor))
-    elif c == "Ce_" and cconv_v3_enabled():
+    elif c == "Ce_":
         return ConstantConstraint(_demangle_enum_constant(cursor, allowed_globals))
-    elif c == "Cd_" and cconv_v3_enabled():
+    elif c == "Cd_":
         return ConstantConstraint(_demangle_dtype(cursor))
     else:
         raise orig_cursor.make_error(f"Unexpected constraint code '{c}'")
