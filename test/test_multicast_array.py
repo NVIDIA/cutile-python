@@ -18,7 +18,7 @@ from cuda.tile.compilation._signature import MulticastArrayConstraint
 from cuda.tile._bytecode import BytecodeVersion
 from cuda.tile._cext import cconv_v3_enabled
 from conftest import requires_tileiras
-from util import get_bytecode, is_ampere_or_ada
+from util import filecheck, get_bytecode, is_ampere_or_ada
 
 
 pytestmark = [
@@ -237,26 +237,63 @@ def test_layout_fixed_at_creation():
     assert _signature(kernel, a).parameters[0].array.ndim == 2
 
 
-O, S = ct.MemoryOrder, ct.MemoryScope
-
-
-@pytest.mark.parametrize("dtype, index, update_shape, order, scope, match", [
-    (torch.float32, (0,), (), O.WEAK, S.NONE, "Invalid memory order"),
-    (torch.float32, (0,), (), O.RELAXED, S.BLOCK, "Invalid memory scope"),
-    (torch.int32, (0,), (), O.RELAXED, S.SYS, "cannot implicitly cast float32 to int32"),
-    (torch.float32, (0, 0), (), O.RELAXED, S.SYS,
-     "Index size 2 does not match the array rank 1"),
-    (torch.float32, (0,), (2, 2), O.RELAXED, S.SYS,
-     "Update rank 2 does not match the multicast array rank 1"),
+@pytest.mark.parametrize("op, dtype, index, update_shape, order, match", [
+    ("add", torch.float32, (0,), (), ct.MemoryOrder.WEAK, "Invalid memory order"),
+    ("max", torch.float32, (0,), (), ct.MemoryOrder.RELAXED,
+     r"multicast_atomic_store_max\(\): Unsupported multicast array dtype float32"),
+    ("add", torch.int32, (0,), (), ct.MemoryOrder.RELAXED,
+     "cannot implicitly cast float32 to int32"),
+    ("and", torch.int32, (0,), (), ct.MemoryOrder.RELAXED,
+     r"update dtype \(float32\) to exactly match the target dtype \(int32\)"),
+    ("add", torch.float32, (0, 0), (), ct.MemoryOrder.RELAXED,
+     "Index size 2 does not match the multicast array rank 1"),
+    # Only a scalar or 0-d update is broadcast.
+    ("add", torch.float32, (0,), (2, 2), ct.MemoryOrder.RELEASE,
+     "Tile rank 2 does not match the multicast array rank 1"),
 ])
-def test_atomic_store_add_rejected(dtype, index, update_shape, order, scope, match):
+def test_atomic_store_rmw_rejected(op, dtype, index, update_shape, order, match):
+    reduce = getattr(ct, f"multicast_atomic_store_{op}")
+
     @ct.kernel
     def k(X):
-        ct.multicast_atomic_store_add(X, index, ct.full(update_shape, 1, ct.float32),
-                                      memory_order=order, memory_scope=scope)
+        reduce(X, index, ct.full(update_shape, 1, ct.float32),
+               memory_order=order)
 
     with pytest.raises(ct.TileTypeError, match=match):
         _bytecode(k, _multicast(torch.zeros(8, dtype=dtype, device="cuda:0")))
+
+
+@pytest.mark.parametrize("op", ["add", "max"])
+@pytest.mark.parametrize("dtype", [torch.uint32, torch.uint64])
+def test_int_literal_on_uint_array(op, dtype):
+    fn = getattr(ct, f"multicast_atomic_store_{op}")
+
+    @ct.kernel
+    def k(X):
+        fn(X, (0,), 1)
+
+    _bytecode(k, _multicast(torch.zeros(8, dtype=dtype, device="cuda:0")))
+
+
+@pytest.mark.use_mlir
+@pytest.mark.parametrize("op, dtype, kind", [
+    ("add", torch.int32, None), ("add", torch.float32, None),
+    ("max", torch.int32, "max"), ("max", torch.uint32, "umax"),
+    ("min", torch.int64, "min"), ("min", torch.uint64, "umin"),
+    ("and", torch.int32, "and"), ("or", torch.uint32, "or"), ("xor", torch.int64, "xor"),
+])
+def test_atomic_store_reduction_kind(op, dtype, kind):
+    reduce = getattr(ct, f"multicast_atomic_store_{op}")
+
+    @ct.kernel
+    def k(X):
+        reduce(X, (0,), ct.full((4,), 1, X.dtype))
+
+    # ADD is the default reduction kind, the printer omits it.
+    check = "// CHECK: multimem_reduce_view_tko"
+    check += (f" {{{{.*}}}}multimem_reduction_kind<{kind}>" if kind
+              else "\n// CHECK-NOT: multimem_reduction_kind")
+    filecheck(_bytecode(k, _multicast(torch.zeros(8, dtype=dtype, device="cuda:0"))), check)
 
 
 def test_plain_and_multicast_arrays_not_interchangeable():

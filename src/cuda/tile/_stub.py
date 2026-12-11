@@ -1189,16 +1189,12 @@ def store(array: Array, /,
     """
 
 
-@tile_stub
-def multicast_atomic_store_add(array: MulticastArray, index: Shape, update: TileOrScalar, /, *,
-                               check_bounds: Constant[bool] = True,
-                               memory_order: MemoryOrder = MemoryOrder.RELAXED,
-                               memory_scope: MemoryScope = MemoryScope.SYS) -> None:
-    """Atomically adds `update` to every GPU's copy of the multicast `array` at the given
-    tile `index`.
-
-    If `update`'s dtype differs from the array's dtype, an implicit cast is performed.
-
+def _doc_multicast_atomic_store_rmw_op(*, init: str, value: str, expected: str):
+    # The example's initial value and expected result are expressions of the rank count
+    # `n`, and each rank's update of its `rank`.
+    def decorator(f):
+        op_name = f.__name__
+        f.__doc__ += f"""
     This function does not return a value.
 
     For each individual element, the operation is performed atomically,
@@ -1212,42 +1208,119 @@ def multicast_atomic_store_add(array: MulticastArray, index: Shape, update: Tile
     out-of-bound elements are ignored.
     If the tile lies entirely outside the array, the behavior is undefined.
 
+    The operation always uses memory scope ``MemoryScope.SYS``.
+
     Args:
-        array (MulticastArray): The multicast array to add to.
+        array (MulticastArray): The multicast array to update.
         index (tuple[int,...]): An index in the |tile space| of ``array``.
         update (Tile): The update values.
         check_bounds (const bool): Whether to bounds-check the tile against the array boundaries.
+            When ``False``, the tile is assumed to stay fully within bounds and the out-of-bounds
+            check is skipped; violating this assumption is undefined behavior. Defaults to ``True``.
         memory_order (MemoryOrder): ``RELAXED`` or ``RELEASE``.
-        memory_scope (MemoryScope): ``DEVICE`` or ``SYS``.
 
     Examples:
 
-    Every rank adds its rank + 1 to the whole array, so every rank's copy ends up
-    holding the sum:
+        Every rank updates the whole array with a value that depends on its rank, so every
+        rank's copy ends up holding the combined result:
 
-    .. testcode::
-        :template: torchrun.py
-        :torchrun:
-        :skipif: not supports_multicast_ops()
+        .. testcode::
+            :template: torchrun.py
+            :torchrun:
+            :skipif: not supports_multicast_ops()
 
-        @ct.kernel
-        def add(X, value, TILE: ct.Constant[int]):
-            ct.multicast_atomic_store_add(X, (ct.bid(0),), ct.full((TILE,), value, X.dtype))
+            @ct.kernel
+            def kernel(X, value, TILE: ct.Constant[int]):
+                ct.{op_name}(X, (ct.bid(0),), ct.full((TILE,), value, X.dtype))
 
-        group = dist.group.WORLD
-        x = symm_mem.empty(16, dtype=torch.float32, device="cuda")
-        symm_mem.rendezvous(x, group)
-        x.zero_()
-        torch.cuda.synchronize()
-        dist.barrier()  # Every copy is zero before any rank adds to it.
+            group = dist.group.WORLD
+            rank, n = dist.get_rank(), dist.get_world_size()
+            x = symm_mem.empty(16, dtype=torch.int32, device="cuda")
+            symm_mem.rendezvous(x, group)
+            x.fill_({init})
+            torch.cuda.synchronize()
+            dist.barrier()  # Every copy is initialized before any rank updates it.
 
-        X = ct.multicast_array_from_torch_symmetric_memory(x, group.group_name)
-        ct.launch(torch.cuda.current_stream(), (4,), add, (X, dist.get_rank() + 1, 4))
-        torch.cuda.synchronize()
-        dist.barrier()  # Every rank's adds have landed.
+            X = ct.multicast_array_from_torch_symmetric_memory(x, group.group_name)
+            ct.launch(torch.cuda.current_stream(), (4,), kernel, (X, {value}, 4))
+            torch.cuda.synchronize()
+            dist.barrier()  # Every rank's update has landed.
 
-        n = dist.get_world_size()
-        torch.testing.assert_close(x, torch.full_like(x, n * (n + 1) / 2))
+            torch.testing.assert_close(x, torch.full_like(x, {expected}))
+"""
+        return f
+    return decorator
+
+
+@_doc_multicast_atomic_store_rmw_op(init="0", value="rank + 1", expected="n * (n + 1) // 2")
+@tile_stub
+def multicast_atomic_store_add(array: MulticastArray, index: Shape, update: TileOrScalar, /, *,
+                               check_bounds: Constant[bool] = True,
+                               memory_order: MemoryOrder = MemoryOrder.RELAXED) -> None:
+    """Atomically adds `update` to every GPU's copy of the multicast `array` at the given
+    tile `index`.
+
+    If `update`'s dtype differs from the multicast array's dtype, an implicit cast is performed.
+    """
+
+
+@_doc_multicast_atomic_store_rmw_op(init="0", value="rank + 1", expected="n")
+@tile_stub
+def multicast_atomic_store_max(array: MulticastArray, index: Shape, update: TileOrScalar, /, *,
+                               check_bounds: Constant[bool] = True,
+                               memory_order: MemoryOrder = MemoryOrder.RELAXED) -> None:
+    """Atomically applies element-wise maximum with `update` to every GPU's copy of the
+    multicast `array` at the given tile `index`.
+
+    If `update`'s dtype differs from the multicast array's dtype, an implicit cast is performed.
+    """
+
+
+@_doc_multicast_atomic_store_rmw_op(init="n + 1", value="rank + 1", expected="1")
+@tile_stub
+def multicast_atomic_store_min(array: MulticastArray, index: Shape, update: TileOrScalar, /, *,
+                               check_bounds: Constant[bool] = True,
+                               memory_order: MemoryOrder = MemoryOrder.RELAXED) -> None:
+    """Atomically applies element-wise minimum with `update` to every GPU's copy of the
+    multicast `array` at the given tile `index`.
+
+    If `update`'s dtype differs from the multicast array's dtype, an implicit cast is performed.
+    """
+
+
+@_doc_multicast_atomic_store_rmw_op(init="2**n - 1", value="~(1 << rank)", expected="0")
+@tile_stub
+def multicast_atomic_store_and(array: MulticastArray, index: Shape, update: TileOrScalar, /, *,
+                               check_bounds: Constant[bool] = True,
+                               memory_order: MemoryOrder = MemoryOrder.RELAXED) -> None:
+    """Atomically applies bitwise AND of `update` to every GPU's copy of the multicast `array`
+    at the given tile `index`.
+
+    `update`'s dtype must exactly match the multicast array's dtype; no implicit cast is performed.
+    """
+
+
+@_doc_multicast_atomic_store_rmw_op(init="0", value="1 << rank", expected="2**n - 1")
+@tile_stub
+def multicast_atomic_store_or(array: MulticastArray, index: Shape, update: TileOrScalar, /, *,
+                              check_bounds: Constant[bool] = True,
+                              memory_order: MemoryOrder = MemoryOrder.RELAXED) -> None:
+    """Atomically applies bitwise OR of `update` to every GPU's copy of the multicast `array`
+    at the given tile `index`.
+
+    `update`'s dtype must exactly match the multicast array's dtype; no implicit cast is performed.
+    """
+
+
+@_doc_multicast_atomic_store_rmw_op(init="2**n - 1", value="1 << rank", expected="0")
+@tile_stub
+def multicast_atomic_store_xor(array: MulticastArray, index: Shape, update: TileOrScalar, /, *,
+                               check_bounds: Constant[bool] = True,
+                               memory_order: MemoryOrder = MemoryOrder.RELAXED) -> None:
+    """Atomically applies bitwise XOR of `update` to every GPU's copy of the multicast `array`
+    at the given tile `index`.
+
+    `update`'s dtype must exactly match the multicast array's dtype; no implicit cast is performed.
     """
 
 

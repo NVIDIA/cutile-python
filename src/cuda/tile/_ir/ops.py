@@ -52,7 +52,7 @@ from .op_impl import (
     require_constant_enum, require_optional_constant_int, require_optional_constant_bool,
     require_optional_constant_str, PrintfValidator, require_tile_maybe_loose_type,
     require_tile_or_tile_tuple_type, require_constant_scalar_tuple, require_constant_scalar,
-    require_callable_type, require_raw_array_memory_type,
+    require_callable_type, require_raw_array_memory_type, make_type_checking_error,
     WILDCARD, ensure_tile, ensure_tensorlike)
 from .ops_utils import (
     check_rd_and_ftz, PaddingMode, get_default_order,
@@ -3519,7 +3519,8 @@ class MultimemReduce(Operation, opcode="multimem_reduce",
 
     VALID_MEMORY_ORDERS = (MemoryOrder.RELAXED, MemoryOrder.RELEASE)
 
-    VALID_MEMORY_SCOPES = (MemoryScope.DEVICE, MemoryScope.SYS)
+    # Support MemoryScope.DEVICE when we have a motivating use case.
+    VALID_MEMORY_SCOPES = (MemoryScope.SYS,)
 
     @override
     def generate_bytecode(self, ctx: BytecodeContext) -> bc.Value:
@@ -3538,7 +3539,7 @@ class MultimemReduce(Operation, opcode="multimem_reduce",
 
 
 @dataclass(frozen=True)
-class _MultimemReduceSpec:
+class _MultimemRMWSpec:
     int_kind: Optional[MultimemReductionKind]
     uint_kind: Optional[MultimemReductionKind]
     float_kind: Optional[MultimemReductionKind]
@@ -3551,51 +3552,83 @@ class _MultimemReduceSpec:
         return self.int_kind if is_signed(dtype) else self.uint_kind
 
 
-_MULTIMEM_REDUCE_SPECS: dict[str, _MultimemReduceSpec] = {
-    "add": _MultimemReduceSpec(
+_MULTIMEM_RMW_SPECS: dict[Any, _MultimemRMWSpec] = {
+    ct.multicast_atomic_store_add: _MultimemRMWSpec(
         MultimemReductionKind.ADD, MultimemReductionKind.ADD, MultimemReductionKind.ADD,
         False, int_float_32_64_dtypes),
+    ct.multicast_atomic_store_max: _MultimemRMWSpec(
+        MultimemReductionKind.MAX_SIGNED_INT, MultimemReductionKind.MAX_UNSIGNED_INT, None,
+        False, int_32_64_dtypes),
+    ct.multicast_atomic_store_min: _MultimemRMWSpec(
+        MultimemReductionKind.MIN_SIGNED_INT, MultimemReductionKind.MIN_UNSIGNED_INT, None,
+        False, int_32_64_dtypes),
+    ct.multicast_atomic_store_and: _MultimemRMWSpec(
+        MultimemReductionKind.BITWISE_AND, MultimemReductionKind.BITWISE_AND, None,
+        True, int_32_64_dtypes),
+    ct.multicast_atomic_store_or: _MultimemRMWSpec(
+        MultimemReductionKind.BITWISE_OR, MultimemReductionKind.BITWISE_OR, None,
+        True, int_32_64_dtypes),
+    ct.multicast_atomic_store_xor: _MultimemRMWSpec(
+        MultimemReductionKind.BITWISE_XOR, MultimemReductionKind.BITWISE_XOR, None,
+        True, int_32_64_dtypes),
 }
 
 
-@impl(ct.multicast_atomic_store_add, fixed_args=[_MULTIMEM_REDUCE_SPECS["add"]],
-      min_version=BytecodeVersion.V_13_5)
-def multicast_atomic_store_reduce_impl(spec: _MultimemReduceSpec,
-                                       # --- end of fixed args ---
-                                       array: Var, index: Var, update: Var, check_bounds: Var,
-                                       memory_order: Var, memory_scope: Var):
-    mc_ty = require_multicast_array_type(array)
-    if mc_ty.dtype not in spec.supported_dtypes:
-        raise TileTypeError(f"Unsupported multicast array dtype {mc_ty.dtype}, expected one of "
-                            + ", ".join(str(d) for d in spec.supported_dtypes))
-
+def _multicast_index_items(mc_ty: MulticastArrayTy, index: Var) -> tuple[Var, ...]:
     index_ty = require_index_or_index_tuple_type(index)
     index_items = index.get_aggregate().items if isinstance(index_ty, TupleTy) else (index,)
     if mc_ty.ndim != len(index_items):
         raise TileTypeError(f"Index size {len(index_items)}"
-                            f" does not match the array rank {mc_ty.ndim}")
-
+                            f" does not match the multicast array rank {mc_ty.ndim}")
     # Promote indices to i64 for big arrays so that blockId * tileSize
     # doesn't overflow i32 in the backend's address computation.
     if mc_ty.index_dtype.bitwidth > 32:
         index_items = tuple(astype(idx, mc_ty.index_dtype) for idx in index_items)
     else:
         index_items = _truncate_index_to_i32(index_items)
+    return index_items
 
-    update_ty = require_tile_type(update)
-    broadcasted_shape = (1,) * mc_ty.ndim if update_ty.ndim == 0 else update_ty.shape
-    if len(broadcasted_shape) != mc_ty.ndim:
-        raise TileTypeError(f"Update rank {len(broadcasted_shape)}"
+
+def _multicast_tile_cast_and_reshape(tile: Var, mc_ty: MulticastArrayTy,
+                                     cast_fn: Callable[[Var, DType], Var]) -> Var:
+    tile_ty = require_tile_type(tile)
+    # Cast before reshaping: reshape gives an untyped constant a concrete dtype.
+    tile = cast_fn(tile, mc_ty.dtype)
+    shape = (1,) * mc_ty.ndim if tile_ty.ndim == 0 else tile_ty.shape
+    if len(shape) != mc_ty.ndim:
+        raise TileTypeError(f"Tile rank {len(shape)}"
                             f" does not match the multicast array rank {mc_ty.ndim}")
-    update = reshape(update, broadcasted_shape)
-    update = _cast_rmw_update_dtype(update, mc_ty.dtype, spec.bitwise)
+    return reshape(tile, shape)
+
+
+def _register_multimem_rmw_impls(f):
+    for stub, spec in _MULTIMEM_RMW_SPECS.items():
+        impl(stub, fixed_args=[spec], min_version=BytecodeVersion.V_13_5)(f)
+    return f
+
+
+@_register_multimem_rmw_impls
+def multicast_atomic_store_rmw_impl(spec: _MultimemRMWSpec,
+                                    # --- end of fixed args ---
+                                    array: Var, index: Var, update: Var, check_bounds: Var,
+                                    memory_order: Var):
+    mc_ty = require_multicast_array_type(array)
+    if mc_ty.dtype not in spec.supported_dtypes:
+        raise make_type_checking_error(
+            f"Unsupported multicast array dtype {mc_ty.dtype}, expected one of "
+            + ", ".join(str(d) for d in spec.supported_dtypes), array)
+
+    index_items = _multicast_index_items(mc_ty, index)
+    update = _multicast_tile_cast_and_reshape(
+        update, mc_ty,
+        lambda t, dtype: _cast_rmw_update_dtype(t, dtype, spec.bitwise))
 
     inbounds = _check_bounds_to_inbounds(check_bounds, mc_ty.ndim)
     mem_order = require_constant_enum(memory_order, MemoryOrder)
-    mem_scope = require_constant_enum(memory_scope, MemoryScope)
+    mem_scope = MemoryScope.SYS
     validate_memory_order_and_scope(mem_order, mem_scope, MultimemReduce)
 
-    view = _make_partition_view(_make_tensor_view(array), broadcasted_shape,
+    view = _make_partition_view(_make_tensor_view(array), update.get_type().shape,
                                 get_default_order(mc_ty.ndim), PaddingMode.UNDETERMINED)
     add_operation(MultimemReduce, TokenTy(),
                   reduction=spec.kind(mc_ty.dtype), memory_order=mem_order,

@@ -1614,8 +1614,7 @@ class TestMulticastMLIR(MLIRTestBase):
     def release_reduce_after_store(X, Y, _n: int):
         ct.store(Y, (0,), ct.full((4,), 1, Y.dtype))
         ct.multicast_atomic_store_add(X, (ct.bid(0),), ct.full((4,), 1, X.dtype),
-                                      memory_order=ct.MemoryOrder.RELEASE,
-                                      memory_scope=ct.MemoryScope.SYS)
+                                      memory_order=ct.MemoryOrder.RELEASE)
         ct.multicast_atomic_store_add(X, (0,), 1, check_bounds=False)
 
     def multicast_barrier(counter_mc, counter, world_size: int):

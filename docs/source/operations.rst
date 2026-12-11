@@ -218,6 +218,11 @@ Multicast
    :nosignatures:
 
    multicast_atomic_store_add
+   multicast_atomic_store_max
+   multicast_atomic_store_min
+   multicast_atomic_store_and
+   multicast_atomic_store_or
+   multicast_atomic_store_xor
 
 .. _operations-utility:
 
