@@ -1602,6 +1602,28 @@ MulticastBarrierCheckDirective = """\
 """
 
 
+StoreThenWaitCheckDirective = """\
+// CHECK: %[[TOKEN0:.*]] = make_token
+// CHECK: %[[STORE:.*]] = store_view_tko weak {{.*}} token = %[[TOKEN0]]
+// CHECK: %[[MC:.*]] = multimem_store_view_tko relaxed sys {{.*}} token = %[[TOKEN0]]
+// CHECK: %[[RELEASE_IN:.*]] = join_tokens %[[MC]], %[[STORE]]
+// CHECK: %[[RELEASE:.*]] = multimem_store_view_tko release sys {{.*}} token = %[[RELEASE_IN]]
+// CHECK: loop iter_values(%[[STORE_ARG:.*]] = %[[STORE]], %[[ACQUIRE_ARG:.*]] = %[[TOKEN0]],
+// CHECK-SAME: %[[STRONG_ARG:.*]] = %[[RELEASE]])
+// CHECK:   %[[WAIT_IN:.*]] = join_tokens %[[STORE_ARG]], %[[STRONG_ARG]], %[[ACQUIRE_ARG]]
+// CHECK:   %{{.*}}, %[[WAIT:.*]] = atomic_cas_tko acquire sys {{.*}} token=%[[WAIT_IN]]
+// CHECK:   continue %[[WAIT]], %[[WAIT]], %[[WAIT]]
+"""
+
+StoreInLoopCheckDirective = """\
+// CHECK: %[[TOKEN0:.*]] = make_token
+// CHECK: for {{.*}} iter_values(%[[STORE_ARG:.*]] = %[[TOKEN0]], %[[STRONG_ARG:.*]] = %[[TOKEN0]])
+// CHECK:   %[[STORE_IN:.*]] = join_tokens %[[STORE_ARG]], %[[STRONG_ARG]]
+// CHECK:   %[[STORE:.*]] = multimem_store_view_tko relaxed sys {{.*}} token = %[[STORE_IN]]
+// CHECK:   continue %[[STORE]], %[[STORE]]
+"""
+
+
 class _FakeHandle:
     def __init__(self, multicast_ptr):
         self.multicast_ptr = multicast_ptr
@@ -1624,6 +1646,19 @@ class TestMulticastMLIR(MLIRTestBase):
                             memory_scope=ct.MemoryScope.SYS) < world_size:
             pass
 
+    def store_then_wait(X, Y, world_size: int):
+        ct.store(Y, (1,), ct.full((4,), 0, Y.dtype))
+        ct.multicast_store(X, (ct.bid(0),), ct.full((4,), 2, X.dtype))
+        ct.multicast_store(X, (0,), 1, memory_order=ct.MemoryOrder.RELEASE)
+        while ct.atomic_cas(Y, 0, 1, 1,
+                            memory_order=ct.MemoryOrder.ACQUIRE,
+                            memory_scope=ct.MemoryScope.SYS) != 1:
+            pass
+
+    def store_in_loop(X, Y, n: int):
+        for i in range(n):
+            ct.multicast_store(X, (i,), ct.full((4,), 1, X.dtype))
+
     @override
     def compile_kernel(self, kernel):
         x = torch.zeros(8, dtype=torch.int32, device="cuda:0")
@@ -1636,6 +1671,8 @@ class TestMulticastMLIR(MLIRTestBase):
     @pytest.mark.parametrize("kernel, check_directive", make_cases(
         (release_reduce_after_store, ReleaseReduceAfterStoreCheckDirective),
         (multicast_barrier, MulticastBarrierCheckDirective),
+        (store_then_wait, StoreThenWaitCheckDirective),
+        (store_in_loop, StoreInLoopCheckDirective),
     ))
     @override
     def test_mlir(self, kernel, check_directive):

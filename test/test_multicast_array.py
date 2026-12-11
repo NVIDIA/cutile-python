@@ -237,6 +237,31 @@ def test_layout_fixed_at_creation():
     assert _signature(kernel, a).parameters[0].array.ndim == 2
 
 
+def _get_multicast_op(op):
+    return ct.multicast_store if op == "store" else getattr(ct, f"multicast_atomic_store_{op}")
+
+
+@pytest.mark.parametrize("dtype, index, tile_shape, order, match", [
+    (torch.float32, (0,), (), ct.MemoryOrder.WEAK, "Invalid memory order"),
+    (torch.float32, (0,), (), ct.MemoryOrder.ACQUIRE, "Invalid memory order"),
+    (torch.int32, (0,), (), ct.MemoryOrder.RELAXED,
+     "cannot implicitly cast float32 to int32"),
+    (torch.float32, (0, 0), (), ct.MemoryOrder.RELAXED,
+     "Index size 2 does not match the multicast array rank 1"),
+    # Only a scalar or 0-d tile is broadcast.
+    (torch.float64, (0,), (2, 2), ct.MemoryOrder.RELEASE,
+     "Tile rank 2 does not match the multicast array rank 1"),
+])
+def test_store_rejected(dtype, index, tile_shape, order, match):
+    @ct.kernel
+    def k(X):
+        ct.multicast_store(X, index, ct.full(tile_shape, 1, ct.float32),
+                           memory_order=order)
+
+    with pytest.raises(ct.TileTypeError, match=match):
+        _bytecode(k, _multicast(torch.zeros(8, dtype=dtype, device="cuda:0")))
+
+
 @pytest.mark.parametrize("op, dtype, index, update_shape, order, match", [
     ("add", torch.float32, (0,), (), ct.MemoryOrder.WEAK, "Invalid memory order"),
     ("max", torch.float32, (0,), (), ct.MemoryOrder.RELAXED,
@@ -252,7 +277,7 @@ def test_layout_fixed_at_creation():
      "Tile rank 2 does not match the multicast array rank 1"),
 ])
 def test_atomic_store_rmw_rejected(op, dtype, index, update_shape, order, match):
-    reduce = getattr(ct, f"multicast_atomic_store_{op}")
+    reduce = _get_multicast_op(op)
 
     @ct.kernel
     def k(X):
@@ -263,10 +288,10 @@ def test_atomic_store_rmw_rejected(op, dtype, index, update_shape, order, match)
         _bytecode(k, _multicast(torch.zeros(8, dtype=dtype, device="cuda:0")))
 
 
-@pytest.mark.parametrize("op", ["add", "max"])
+@pytest.mark.parametrize("op", ["store", "add", "max"])
 @pytest.mark.parametrize("dtype", [torch.uint32, torch.uint64])
 def test_int_literal_on_uint_array(op, dtype):
-    fn = getattr(ct, f"multicast_atomic_store_{op}")
+    fn = _get_multicast_op(op)
 
     @ct.kernel
     def k(X):
@@ -283,7 +308,7 @@ def test_int_literal_on_uint_array(op, dtype):
     ("and", torch.int32, "and"), ("or", torch.uint32, "or"), ("xor", torch.int64, "xor"),
 ])
 def test_atomic_store_reduction_kind(op, dtype, kind):
-    reduce = getattr(ct, f"multicast_atomic_store_{op}")
+    reduce = _get_multicast_op(op)
 
     @ct.kernel
     def k(X):
@@ -312,11 +337,14 @@ def test_plain_and_multicast_arrays_not_interchangeable():
         _bytecode(plain_op, _multicast(x))
 
 
+@pytest.mark.parametrize("op", ["store", "add"])
 @pytest.mark.parametrize("sm_arch", ["sm_90", "sm_120"])
-def test_atomic_store_add_rejects_arch(sm_arch):
+def test_multicast_op_rejects_arch(op, sm_arch):
+    fn = _get_multicast_op(op)
+
     @ct.kernel
     def k(X):
-        ct.multicast_atomic_store_add(X, (0,), 1)
+        fn(X, (0,), 1)
 
     x = _multicast(torch.zeros(8, device="cuda:0"))
     with pytest.raises(ct.TileUnsupportedFeatureError,
@@ -324,13 +352,16 @@ def test_atomic_store_add_rejects_arch(sm_arch):
         get_bytecode(k, (x,), lambda: sm_arch, CallingConvention.cutile_python_v3())
 
 
-def test_atomic_store_add_requires_13_5():
+@pytest.mark.parametrize("op", ["store", "add"])
+def test_multicast_op_requires_13_5(op):
+    fn = _get_multicast_op(op)
+
     @ct.kernel
     def k(X):
-        ct.multicast_atomic_store_add(X, (0,), 1)
+        fn(X, (0,), 1)
 
     with pytest.raises(ct.TileUnsupportedFeatureError,
-                       match="multicast_atomic_store_add requires tileiras 13.5"):
+                       match=f"{fn.__name__} requires tileiras 13.5"):
         _bytecode(k, _multicast(torch.zeros(8, device="cuda:0")), bytecode_version="13.4")
 
 

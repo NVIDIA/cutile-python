@@ -1189,6 +1189,63 @@ def store(array: Array, /,
     """
 
 
+@tile_stub
+def multicast_store(array: MulticastArray, index: Shape, tile: TileOrScalar, /, *,
+                    check_bounds: Constant[bool] = True,
+                    memory_order: MemoryOrder = MemoryOrder.RELAXED) -> None:
+    """Stores a `tile` into every GPU's copy of the multicast `array` at the given
+    tile `index`.
+
+    This function does not return a value.
+
+    The |tile space| is the result of partitioning `array` into tiles of `tile`'s shape.
+    `tile`'s rank must match the array's, unless it is a scalar or 0d tile.
+    If `tile`'s dtype differs from the multicast array's dtype, an implicit cast is performed.
+
+    For a tile that partially extends beyond the array boundaries,
+    out-of-bound elements are ignored.
+    If the tile lies entirely outside the array, the behavior is undefined.
+
+    The operation uses memory scope ``MemoryScope.SYS``.
+
+    Args:
+        array (MulticastArray): The multicast array to store to.
+        index (tuple[int,...]): An index in the |tile space| of ``array``.
+        tile (Tile): The tile to store.
+        check_bounds (const bool): Whether to bounds-check the tile against the array boundaries.
+            When ``False``, the tile is assumed to stay fully within bounds and the out-of-bounds
+            check is skipped; violating this assumption is undefined behavior. Defaults to ``True``.
+        memory_order (MemoryOrder): ``RELAXED`` or ``RELEASE``.
+
+    Examples:
+
+        Every rank stores `rank + 1` into its own row, so every rank's copy ends up holding
+        every row:
+
+        .. testcode::
+            :template: torchrun.py
+            :torchrun:
+            :skipif: not supports_multicast_ops()
+
+            @ct.kernel
+            def kernel(X, rank, TILE: ct.Constant[int]):
+                ct.multicast_store(X, (rank, ct.bid(0)), ct.full((1, TILE), rank + 1, X.dtype))
+
+            group = dist.group.WORLD
+            rank, n = dist.get_rank(), dist.get_world_size()
+            x = symm_mem.empty((n, 16), dtype=torch.int32, device="cuda")
+            symm_mem.rendezvous(x, group)
+
+            X = ct.multicast_array_from_torch_symmetric_memory(x, group.group_name)
+            ct.launch(torch.cuda.current_stream(), (4,), kernel, (X, rank, 4))
+            torch.cuda.synchronize()
+            dist.barrier()  # Every rank's store has landed.
+
+            rows = torch.arange(1, n + 1, dtype=torch.int32, device="cuda")
+            torch.testing.assert_close(x, rows[:, None].expand(n, 16))
+    """
+
+
 def _doc_multicast_atomic_store_rmw_op(*, init: str, value: str, expected: str):
     # The example's initial value and expected result are expressions of the rank count
     # `n`, and each rank's update of its `rank`.
@@ -1208,7 +1265,7 @@ def _doc_multicast_atomic_store_rmw_op(*, init: str, value: str, expected: str):
     out-of-bound elements are ignored.
     If the tile lies entirely outside the array, the behavior is undefined.
 
-    The operation always uses memory scope ``MemoryScope.SYS``.
+    The operation uses memory scope ``MemoryScope.SYS``.
 
     Args:
         array (MulticastArray): The multicast array to update.

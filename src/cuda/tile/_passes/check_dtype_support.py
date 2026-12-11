@@ -6,7 +6,8 @@ import math
 from typing import Callable
 from cuda.tile._ir.ir import Block
 from cuda.tile._ir.core_ops import TypedConst
-from cuda.tile._ir.ops import TileAtomicRMW, TileAtomicRedView, AtomicRMWMode, MultimemReduce
+from cuda.tile._ir.ops import (TileAtomicRMW, TileAtomicRedView, AtomicRMWMode,
+                               MultimemReduce, MultimemStore)
 from cuda.tile._ir.type import TileTy, Type
 from cuda.tile._datatype import (
     DType, float4_e2m1fn, float8_e4m3fn, float8_e5m2, float8_e8m0fnu, float8_e5m3fnu,
@@ -152,7 +153,7 @@ def check_dtype_support(root_block: Block, sm_arch: str | None,
         if isinstance(op, (TileAtomicRedView, TileAtomicRMW)):
             _check_atomic_rmw_dtype(op, sm_arch, sm_number, version)
 
-        if (isinstance(op, MultimemReduce) and sm_arch is not None
+        if (isinstance(op, (MultimemReduce, MultimemStore)) and sm_arch is not None
                 and sm_arch not in _MULTIMEM_SM_ARCHS):
             raise TileUnsupportedFeatureError(
                 f"Multicast ops are not supported on {sm_arch};"

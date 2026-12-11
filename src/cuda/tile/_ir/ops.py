@@ -3636,6 +3636,64 @@ def multicast_atomic_store_rmw_impl(spec: _MultimemRMWSpec,
                   view=view, index=index_items, update=update)
 
 
+@dataclass(eq=False)
+class MultimemStore(Operation, opcode="multimem_store",
+                    memory_effect=MemoryEffect.STORE):
+    memory_order: MemoryOrder = attribute()
+    memory_scope: MemoryScope = attribute()
+    inbounds: tuple[bool, ...] = attribute()
+    view: Var = operand()
+    index: tuple[Var, ...] = operand()
+    tile: Var = operand()
+    token: Optional[Var] = operand(default=None)
+
+    # Support MemoryOrder.WEAK, MemoryScope.NONE, MemoryScope.DEVICE
+    # when we have a motivating use case.
+    VALID_MEMORY_ORDERS = (MemoryOrder.RELAXED, MemoryOrder.RELEASE)
+
+    VALID_MEMORY_SCOPES = (MemoryScope.SYS,)
+
+    @override
+    def generate_bytecode(self, ctx: BytecodeContext) -> bc.Value:
+        return bc.encode_MultimemStoreViewTkoOp(
+            ctx.builder,
+            result_token_type=ctx.type_table.Token,
+            view=ctx.get_value(self.view),
+            tile=ctx.get_value(self.tile),
+            index=tuple(ctx.get_value(x) for x in self.index),
+            token=None if self.token is None else ctx.get_value(self.token),
+            memory_ordering_semantics=memory_order_to_bytecode[self.memory_order],
+            memory_scope=memory_scope_to_bytecode[self.memory_scope],
+            inbounds=self.inbounds,
+        )
+
+
+@impl(ct.multicast_store, min_version=BytecodeVersion.V_13_5)
+def multicast_store_impl(array: Var, index: Var, tile: Var, check_bounds: Var,
+                         memory_order: Var):
+    mc_ty = require_multicast_array_type(array)
+    if mc_ty.dtype not in int_float_32_64_dtypes:
+        raise make_type_checking_error(
+            f"Unsupported multicast array dtype {mc_ty.dtype}, expected one of "
+            + ", ".join(str(d) for d in int_float_32_64_dtypes), array)
+
+    index_items = _multicast_index_items(mc_ty, index)
+    tile = _multicast_tile_cast_and_reshape(
+        tile, mc_ty,
+        lambda t, dtype: implicit_cast(
+            t, dtype, "Stored tile is incompatible with multicast array's dtype"))
+
+    inbounds = _check_bounds_to_inbounds(check_bounds, mc_ty.ndim)
+    mem_order = require_constant_enum(memory_order, MemoryOrder)
+    mem_scope = MemoryScope.SYS
+    validate_memory_order_and_scope(mem_order, mem_scope, MultimemStore)
+
+    view = _make_partition_view(_make_tensor_view(array), tile.get_type().shape,
+                                get_default_order(mc_ty.ndim), PaddingMode.UNDETERMINED)
+    add_operation(MultimemStore, TokenTy(), memory_order=mem_order, memory_scope=mem_scope,
+                  inbounds=inbounds, view=view, index=index_items, tile=tile)
+
+
 @impl(ct.Slice)
 def slice_index_constructor_impl(start: Var, length: Var) -> Var:
     start_ty = require_signed_integer_0d_tile_type(start)

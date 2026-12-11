@@ -10,3 +10,6 @@
   perform element-wise atomic read-modify-write operations on every GPU's copy
   of a multicast array at a given tile index. These require TileIR bytecode version
   13.5 or later and a Blackwell (`sm_100`, `sm_103`) or Rubin (`sm_107`) GPU.
+- Add `ct.multicast_store` for storing a tile into every GPU's copy of a
+  multicast array at a given tile index. It has the same TileIR bytecode
+  version and GPU requirements as the atomic functions.

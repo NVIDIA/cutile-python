@@ -223,6 +223,7 @@ Multicast
    multicast_atomic_store_and
    multicast_atomic_store_or
    multicast_atomic_store_xor
+   multicast_store
 
 .. _operations-utility:
 

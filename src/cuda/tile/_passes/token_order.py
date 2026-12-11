@@ -16,6 +16,7 @@ from cuda.tile._ir.control_flow_ops import Break, Continue, EndBranch, IfElse, L
 from cuda.tile._ir.ops import (
     JoinTokens, MakeToken,
     TileAtomicCAS, TileAtomicRMW, LoadPointer, TileAtomicRedView, MultimemReduce,
+    MultimemStore,
     TileLoad, StorePointer,
     TileStore, TileAssert, TilePrintf, GridDependencyControlWait,
     GridDependencyControlLaunchDependents,
@@ -245,7 +246,7 @@ def _to_token_order_in_block(block: Block,
             if _is_strong_op(op):
                 token_map[STRONG_TOKEN_KEY] = result_tok
 
-        elif isinstance(op, (TileStore, StorePointer)):
+        elif isinstance(op, (TileStore, StorePointer, MultimemStore)):
             # Try to parallelize the store in the innermost loop if possible
             if (
                 isinstance(op, TileStore)
@@ -260,7 +261,7 @@ def _to_token_order_in_block(block: Block,
             last_op_key = _last_op_key(alias_set)
             last_store_key = _last_store_key(alias_set)
 
-            mem_order = op.memory_order if isinstance(op, TileStore) else None
+            mem_order = getattr(op, "memory_order", None)
             input_tok, maybe_input_tok_join_op = _get_input_token(last_op_key, op, token_map,
                                                                   mem_order, block.ctx)
             if maybe_input_tok_join_op:
