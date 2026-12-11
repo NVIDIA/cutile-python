@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from typing import Sequence, Mapping, Any, Iterator, Tuple, NamedTuple
 
 from .attribute import AttributeArray, EntryHints, make_entry_hints
-from .basic import encode_varint, StringTable, Table
+from .basic import encode_varint, StringTable, Table, TaggedAttribute
 from .code_builder import CodeBuilder, Value
 from .constant import ConstantTable
 from .debug_info import DebugAttrId, DebugAttrTable
@@ -84,13 +84,20 @@ class BytecodeWriter:
                  result_types: Sequence[TypeId],
                  entry_point: bool,
                  hints: Mapping[str, EntryHints],
-                 debug_attr: DebugAttrId) -> Iterator[FunctionBuilder]:
+                 debug_attr: DebugAttrId,
+                 visibility_private: bool = False,
+                 foreign_impl: bool = False,
+                 arg_attrs: Sequence[TaggedAttribute] = (),
+                 const_params: Sequence[TaggedAttribute] | None = None,
+                 ) -> Iterator[FunctionBuilder]:
         self._num_functions += 1
         encode_varint(self._string_table[name.encode()].string_id, self._buf)
         sig_ty = self._type_table.function(parameter_types, result_types)
         encode_typeid(sig_ty, self._buf)
         if self.version >= BytecodeVersion.V_13_5:
-            self._buf.append(0x02 if entry_point else 0)
+            self._buf.append((0x01 if visibility_private else 0)
+                             | (0x02 if entry_point else 0)
+                             | (0x04 if foreign_impl else 0))
         else:
             self._buf.append((0x02 | (0x04 if hints else 0)) if entry_point else 0)
         self.debug_info.append([debug_attr])
@@ -100,9 +107,8 @@ class BytecodeWriter:
         if entry_point and (hints or self.version >= BytecodeVersion.V_13_5):
             make_entry_hints(hints).encode_tagged(self._string_table, self._buf)
 
-        # arg attrs
-        if self.version >= BytecodeVersion.V_13_5:
-            AttributeArray(()).encode_tagged(self._string_table, self._buf)
+        if self.version >= BytecodeVersion.V_13_5 and not foreign_impl:
+            AttributeArray(tuple(arg_attrs)).encode_tagged(self._string_table, self._buf)
 
         builder = CodeBuilder(buf=bytearray(),
                               version=self.version,
@@ -112,6 +118,9 @@ class BytecodeWriter:
         yield FunctionBuilder(builder, builder._make_value_tuple(len(parameter_types)))
         encode_varint(len(builder.buf), self._buf)
         self._buf.extend(builder.buf)
+
+        if const_params is not None:
+            AttributeArray(tuple(const_params)).encode_tagged(self._string_table, self._buf)
 
 
 @contextmanager

@@ -48,6 +48,14 @@ class Loc:
     def with_call_site(self, call_site) -> "Loc":
         return dataclasses.replace(self, call_site=call_site)
 
+    def with_outermost_call_site(self, call_site: "Loc") -> "Loc":
+        """Return this location with `call_site` as the outermost caller of its chain."""
+        if self.is_unknown():
+            return call_site
+        if self.call_site is None:
+            return self.with_call_site(call_site)
+        return self.with_call_site(self.call_site.with_outermost_call_site(call_site))
+
     def retarget(self, call_site: Optional["Loc"], function_desc: FunctionDesc) -> "Loc":
         if self.is_unknown():
             return self

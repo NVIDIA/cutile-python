@@ -20,7 +20,7 @@ import tempfile
 import threading
 import time
 from types import FunctionType, ModuleType
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 import zipfile
 
 from cuda.tile import ArrayAnnotation
@@ -69,7 +69,9 @@ from cuda.tile._passes.dce import dead_code_elimination_pass
 from cuda.tile._passes.materialize_constants import materialize_constants_pass
 from cuda.tile._passes.propagate_divby import add_divby_pass
 from cuda.tile._passes.token_order import token_order_pass
-from cutile_cache._cache import MetadataV1, cache_key, cache_lookup, cache_store, evict_lru
+from cutile_cache._cache import (
+    MetadataV1, cache_key, cache_lookup, cache_store, content_hash, evict_lru,
+)
 from cuda.tile._ir2bytecode import generate_bytecode_for_kernel
 from cuda.tile._version import __version__ as cutile_version
 import cuda.tile._bytecode as bc
@@ -96,6 +98,8 @@ class _BytecodeResult:
     preview_features: tuple[str, ...]
     linker_inputs: tuple[tuple[Path, str], ...]
     library_lifecycle_providers: tuple[ModuleType, ...]
+    # A tuple of (simt_provider, symbol, first emitted call site)
+    simt_providers: tuple[tuple[Any, str, Loc], ...] = ()
 
 
 # Create a global lock
@@ -507,51 +511,68 @@ class _IrKeeper:
         return dataflow_result
 
 
+def _collect_foreign_call_metadata(
+    func_body: ir.Block,
+    preview_features: set[str],
+    linker_inputs: dict[Path, str],
+    library_lifecycle_providers: set[ModuleType],
+    simt_providers: dict[Any, tuple[str, Loc]],
+) -> None:
+    """Bind SIMT symbols to ForeignCall op before bytecode emission;
+    Collect preview SIMT features and tilelibs."""
+    from cuda.tile._preview_loader import get_preview_foreign_call_type
+    preview_foreign_call_type = get_preview_foreign_call_type()
+    if preview_foreign_call_type is None:
+        return
+
+    for op in func_body.traverse():
+        if not isinstance(op, preview_foreign_call_type):
+            continue
+        from cuda.tile._library_lifecycle import nvshmem as nvshmem_lifecycle
+
+        preview_features.add("simt")
+        if op.simt_provider is not None:
+            provider = op.simt_provider
+            if provider not in simt_providers:
+                simt_providers[provider] = (f"__simt_{len(simt_providers)}", op.loc)
+            # Bind the incremental symbol name to ForeignCall op.
+            op.symbol_name = simt_providers[provider][0]
+        if op.symbol_name is not None and op.symbol_name.startswith(
+                nvshmem_lifecycle.FOREIGN_CALL_SYMBOL_PREFIXES):
+            library_lifecycle_providers.add(nvshmem_lifecycle)
+        for tilelib_path, tilelib_version in op.tilelibs:
+            previous_version = linker_inputs.setdefault(tilelib_path, tilelib_version)
+            if previous_version != tilelib_version:
+                raise ValueError(
+                    f"Conflicting versions for tilelib {tilelib_path}: "
+                    f"{previous_version} and {tilelib_version}"
+                )
+
+
 def _get_bytecode(
     ir_keeper: _IrKeeper,
     compiler_options: CompilerOptions,
     anonymize_debug_info: bool,
 ) -> _BytecodeResult:
-    from cuda.tile._preview_loader import get_preview_foreign_call_type
-    preview_foreign_call_type = get_preview_foreign_call_type()
-
     preview_features: set[str] = set()
     linker_inputs: dict[Path, str] = {}
     library_lifecycle_providers: set[ModuleType] = set()
+    simt_providers: dict[Any, tuple[str, Loc]] = {}
     bytecode_buf = bytearray()
 
     with bc.write_bytecode(num_functions=ir_keeper.num_signatures,
                            buf=bytecode_buf, version=ir_keeper.bytecode_version) as writer:
         for i in range(ir_keeper.num_signatures):
             func_body = ir_keeper.get_final_ir(i)
+            _collect_foreign_call_metadata(func_body, preview_features, linker_inputs,
+                                           library_lifecycle_providers, simt_providers)
+
             dataflow_result = ir_keeper.get_dataflow_result(i)
             symbol = ir_keeper.signatures[i].symbol
             generate_bytecode_for_kernel(
                 func_body, dataflow_result, symbol, compiler_options, ir_keeper.sm_arch, writer,
                 anonymize_debug_attr=anonymize_debug_info
             )
-
-            # Collect preview features (--preview) and tilelibs (-l) for tileiras
-            # from foreign call operations
-            if preview_foreign_call_type is not None:
-                for op in func_body.traverse():
-                    if isinstance(op, preview_foreign_call_type):
-                        from cuda.tile._library_lifecycle import nvshmem as nvshmem_lifecycle
-
-                        preview_features.add("simt")
-                        if op.symbol_name.startswith(
-                                nvshmem_lifecycle.FOREIGN_CALL_SYMBOL_PREFIXES):
-                            library_lifecycle_providers.add(nvshmem_lifecycle)
-                        for tilelib_path, tilelib_version in op.tilelibs:
-                            previous_version = linker_inputs.setdefault(
-                                tilelib_path,
-                                tilelib_version,
-                            )
-                            if previous_version != tilelib_version:
-                                raise ValueError(
-                                    f"Conflicting versions for tilelib {tilelib_path}: "
-                                    f"{previous_version} and {tilelib_version}"
-                                )
 
     if preview_features:
         bc.patch_header_preview_flag(bytecode_buf, ir_keeper.bytecode_version)
@@ -564,7 +585,26 @@ def _get_bytecode(
             library_lifecycle_providers,
             key=lambda provider: provider.__name__,
         )),
+        simt_providers=tuple((provider, symbol, loc)
+                             for provider, (symbol, loc) in simt_providers.items()),
     )
+
+
+def _build_simt_tilelib(result: _BytecodeResult,
+                        sm_arch: str,
+                        bytecode_version: bc.BytecodeVersion,
+                        context: TileContext) -> Optional[bytes]:
+    if not result.simt_providers:
+        return None
+
+    from cuda.tile._preview_loader import get_preview_simt_tilelib_builder
+    build_tilelib = get_preview_simt_tilelib_builder()
+    assert build_tilelib is not None
+
+    return build_tilelib(result.simt_providers, sm_arch=sm_arch,
+                         bytecode_version=bytecode_version,
+                         temp_dir=context.config.temp_dir,
+                         timeout_sec=context.config.compiler_timeout_sec)
 
 
 def parse_bytecode_version(version_str: str) -> bc.BytecodeVersion:
@@ -664,6 +704,9 @@ def compile_tile(ann_func: AnnotatedFunction | FunctionType,
     if not return_cubin:
         return ret
 
+    simt_tilelib = _build_simt_tilelib(
+        bytecode_result, sm_arch, bytecode_version, context)
+
     # Check disk cache before invoking tileiras
     cache_dir = context.config.cache_dir
     compiler_ver = _get_compiler_version_string()
@@ -674,12 +717,15 @@ def compile_tile(ann_func: AnnotatedFunction | FunctionType,
         logger.warning("disk cache disabled: compiler version is unknown")
     else:
         effective_opt = _tileiras_opt_level(compiler_options, sm_arch, debug_info)
+        linker_input_cache_key = tuple(
+            (str(path), version) for path, version in bytecode_result.linker_inputs)
+        if simt_tilelib is not None:
+            linker_input_cache_key += (("simt", content_hash(simt_tilelib)),)
         key = cache_key(
             compiler_ver, sm_arch, effective_opt, bytecode_buf, device_debug=debug_info == "full",
             lineinfo=debug_info != "none",
             preview_features=bytecode_result.preview_features,
-            linker_inputs=tuple(
-                (str(path), version) for path, version in bytecode_result.linker_inputs),
+            linker_inputs=linker_input_cache_key,
         )
         cubin = cache_lookup(cache_dir, key)
         if cubin is not None:
@@ -687,10 +733,20 @@ def compile_tile(ann_func: AnnotatedFunction | FunctionType,
             return ret
 
     # Compile MLIR module and generate cubin
-    with tempfile.NamedTemporaryFile(suffix='.bytecode', prefix=func_desc.name,
-                                     dir=context.config.temp_dir, delete=False) as f:
+    with contextlib.ExitStack() as stack:
+        f = stack.enter_context(tempfile.NamedTemporaryFile(
+            suffix='.bytecode', prefix=func_desc.name,
+            dir=context.config.temp_dir, delete=False))
         f.write(bytecode_buf)
         f.flush()
+
+        linker_inputs = [path for path, _ in bytecode_result.linker_inputs]
+        if simt_tilelib is not None:
+            tilelib_dir = stack.enter_context(
+                tempfile.TemporaryDirectory(dir=context.config.temp_dir))
+            tilelib_path = Path(tilelib_dir) / "simt.tilelib"
+            tilelib_path.write_bytes(simt_tilelib)
+            linker_inputs.append(tilelib_path)
 
         capture_remarks = (cache_dir is not None
                            and key is not None
@@ -703,8 +759,7 @@ def compile_tile(ann_func: AnnotatedFunction | FunctionType,
                                        remarks_output_file=remarks_file,
                                        preview_features=bytecode_result.preview_features,
                                        debug_info=debug_info,
-                                       linker_inputs=tuple(
-                                           path for path, _ in bytecode_result.linker_inputs))
+                                       linker_inputs=tuple(linker_inputs))
         except TileCompilerError as e:
             if context.config.enable_crash_dump:
                 anonymized_result = _get_bytecode(

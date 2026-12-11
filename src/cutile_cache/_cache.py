@@ -156,6 +156,10 @@ def cache_key(compiler_version: str, sm_arch: str, opt_level: int,
     return h.hexdigest()
 
 
+def content_hash(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
 def cache_lookup(cache_dir: str, key: str) -> Optional[bytes]:
     conn = None
     try:
