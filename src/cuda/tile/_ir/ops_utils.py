@@ -375,7 +375,7 @@ def promote_types(t1: TensorLikeTy | LooselyTypedScalar,
     return typing_hooks.get_tensor_like_type(dtype, shape)
 
 
-class BroadcastError(Exception):
+class BroadcastError(TileTypeError):
     pass
 
 

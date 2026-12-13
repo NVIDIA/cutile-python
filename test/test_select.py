@@ -7,6 +7,7 @@ import torch
 
 from math import ceil
 import cuda.tile as ct
+from cuda.tile._exception import TileTypeError
 from util import assert_equal
 from conftest import float_dtypes, dtype_id
 from torch.testing import make_tensor
@@ -79,3 +80,25 @@ def test_select_tensor_scalar(dtype, x_tile, mask_tile):
     ct.launch(torch.cuda.current_stream(), (1,), select_tensor_scalar,
               (mask, x, z, *mask_tile, *x_tile))
     assert_equal(z, ref)
+
+
+@pytest.mark.parametrize("x_shape,y_shape,mask_shape", [
+    ((32,), (16,), (32,)),
+    ((16), (32,), (32,)),
+    ((32), (32,), (16,)),
+])
+def test_where_non_broadcastable_shapes(x_shape, y_shape, mask_shape):
+    @ct.kernel
+    def kernel(mask, x, y, z):
+        a = ct.load(x, index=(0,), shape=x_shape)
+        b = ct.load(y, index=(0,), shape=y_shape)
+        m = ct.load(mask, index=(0,), shape=mask_shape)
+        result = ct.where(m, a, b)
+        ct.store(z, index=(0,), tile=result)
+
+    mask = torch.zeros(mask_shape, dtype=torch.bool, device="cuda:0")
+    x = torch.zeros(x_shape, dtype=torch.float32, device="cuda:0")
+    y = torch.zeros(y_shape, dtype=torch.float32, device="cuda:0")
+    z = torch.zeros(x_shape, dtype=torch.float32, device="cuda:0")
+    with pytest.raises(TileTypeError, match="not broadcastable"):
+        ct.launch(torch.cuda.current_stream(), (1,), kernel, (mask, x, y, z))

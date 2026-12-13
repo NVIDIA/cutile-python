@@ -364,3 +364,13 @@ def test_fma_reject_arch(dtype, arch, options, message):
 
     compile_kernel(kernel, arch=f"compute_{arch}", gpu_name=f"sm_{arch}",
                    raises=pytest.raises(TypeCheckingError, match=re.escape(message)))
+
+
+@pytest.mark.parametrize("operation", [cl.add, cl.sub, cl.mul, cl.minimum, cl.maximum])
+def test_arithmetic_non_broadcastable_vector_length(operation):
+    def kernel():
+        v4 = cl.Vector(cl.float32(0), cl.float32(0), cl.float32(0), cl.float32(0))
+        v2 = cl.Vector(cl.float32(0), cl.float32(0))
+        operation(v4, v2)
+
+    compile_kernel(kernel, raises=pytest.raises(TypeCheckingError, match="not broadcastable"))
