@@ -4,15 +4,32 @@
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+import pytest
 import torch.cuda
 
 import cuda.tile._bytecode as bc
-from cuda.tile._bytecode.attribute import encode_ap_int
+from cuda.tile._bytecode.attribute import AttributeTag, String, encode_ap_int
+from cuda.tile._bytecode.basic import StringTable
 from cuda.tile._compiler_options import CompilerOptions
 from cuda.tile._compile import compile_cubin, get_sm_arch
 from cuda.tile import _cext
 from cuda.tile._annotated_function import LeafAnnotationNode
 import cuda.tile as ct
+
+
+def test_string_attribute_reuses_string_table_id():
+    strings = StringTable()
+    for text, expected_id in [("hello", 0), ("café", 1), ("café", 1)]:
+        buf = bytearray()
+        String(text).encode_tagged(strings, buf)
+        assert buf == AttributeTag.String.value + bytes([expected_id])
+
+    assert list(strings) == [b"hello", "café".encode("utf-8")]
+
+
+def test_encode_invalid_string_attribute():
+    with pytest.raises(UnicodeEncodeError):
+        String("\ud800").encode_tagged(StringTable(), bytearray())
 
 
 def test_write_simple_module():

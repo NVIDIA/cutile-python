@@ -32,6 +32,16 @@ class TaggedAttribute:
 
 
 @dataclass
+class String(TaggedAttribute):
+    value: str
+
+    def encode_tagged(self, string_table: StringTable, buf: bytearray):
+        string_id = string_table[self.value.encode()].string_id
+        buf.extend(AttributeTag.String._value_)
+        encode_varint(string_id, buf)
+
+
+@dataclass
 class AttributeArray(TaggedAttribute):
     items: Sequence[TaggedAttribute]
 
