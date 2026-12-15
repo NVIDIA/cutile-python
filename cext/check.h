@@ -6,6 +6,7 @@
 
 #pragma once
 
+#define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
 #define _FATAL_ERROR3(msg, file, lineno) Py_FatalError(file ":" #lineno ": " msg)

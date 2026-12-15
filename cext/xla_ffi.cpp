@@ -20,6 +20,9 @@ const XLA_FFI_TypeInfo* cutile_call_state_type_info() {
 
 #else  // !_WIN32
 
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+
 #include "xla/ffi/api/c_api.h"
 #include "xla_ffi.h"
 #include "py.h"
