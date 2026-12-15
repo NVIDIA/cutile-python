@@ -1,0 +1,209 @@
+# SPDX-FileCopyrightText: Copyright (c) <2026> NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: Build CI Images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/docker/**
+      - .github/workflows/build-images.yml
+      - docs/requirements.txt
+      - test/requirements.txt
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/docker/**
+      - .github/workflows/build-images.yml
+      - docs/requirements.txt
+      - test/requirements.txt
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: lint
+            output_key: lint
+            target: lint
+            build_args: ""
+          - name: docs
+            output_key: docs
+            target: docs
+            build_args: ""
+          - name: build_py_3.11_x86_64
+            output_key: build_py311
+            target: build
+            build_args: "--build-arg PYTHON_VERSION=3.11 --build-arg ARCH=x86_64"
+          - name: build_py_3.12_x86_64
+            output_key: build_py312
+            target: build
+            build_args: "--build-arg PYTHON_VERSION=3.12 --build-arg ARCH=x86_64"
+          - name: build_py_3.13_x86_64
+            output_key: build_py313
+            target: build
+            build_args: "--build-arg PYTHON_VERSION=3.13 --build-arg ARCH=x86_64"
+          - name: build_py_3.14_x86_64
+            output_key: build_py314
+            target: build
+            build_args: "--build-arg PYTHON_VERSION=3.14 --build-arg ARCH=x86_64"
+          - name: build_py_3.14t_x86_64
+            output_key: build_py314t
+            target: build
+            build_args: "--build-arg PYTHON_VERSION=3.14t --build-arg ARCH=x86_64"
+          - name: build_py_3.15_x86_64
+            output_key: build_py315
+            target: build
+            build_args: "--build-arg PYTHON_VERSION=3.15 --build-arg ARCH=x86_64"
+          - name: build_py_3.15t_x86_64
+            output_key: build_py315t
+            target: build
+            build_args: "--build-arg PYTHON_VERSION=3.15t --build-arg ARCH=x86_64"
+          - name: test_py_3.11_x86_64
+            output_key: test_py311
+            target: test
+            build_args: "--build-arg PYTHON_VERSION=3.11 --build-arg ARCH=x86_64"
+          - name: test_py_3.12_x86_64
+            output_key: test_py312
+            target: test
+            build_args: "--build-arg PYTHON_VERSION=3.12 --build-arg ARCH=x86_64"
+          - name: test_py_3.13_x86_64
+            output_key: test_py313
+            target: test
+            build_args: "--build-arg PYTHON_VERSION=3.13 --build-arg ARCH=x86_64"
+          - name: test_py_3.14_x86_64
+            output_key: test_py314
+            target: test
+            build_args: "--build-arg PYTHON_VERSION=3.14 --build-arg ARCH=x86_64"
+          - name: test_py_3.14t_x86_64
+            output_key: test_py314t
+            target: test
+            build_args: "--build-arg PYTHON_VERSION=3.14t --build-arg ARCH=x86_64"
+          - name: test_py_3.15_x86_64
+            output_key: test_py315
+            target: test
+            build_args: "--build-arg PYTHON_VERSION=3.15 --build-arg ARCH=x86_64"
+          - name: test_py_3.15t_x86_64
+            output_key: test_py315t
+            target: test
+            build_args: "--build-arg PYTHON_VERSION=3.15t --build-arg ARCH=x86_64"
+    steps:
+      - name: Free runner disk space
+        if: matrix.target == 'build' || matrix.target == 'test'
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Build image
+        run: |
+          read -r -a BUILD_ARGS <<< "${{ matrix.build_args }}"
+          DOCKER_BUILDKIT=1 docker image build \
+            --iidfile image.iid \
+            -f .github/docker/Dockerfile \
+            --target "${{ matrix.target }}" \
+            "${BUILD_ARGS[@]}" \
+            .
+          IID="$(tr -d '[:space:]' < image.iid)"
+          SHORT_ID="${IID#sha256:}"
+          SHORT_ID="${SHORT_ID:0:12}"
+          if [[ ! "${SHORT_ID}" =~ ^[0-9a-f]{12}$ ]]; then
+            echo "Unexpected image ID in image.iid: ${IID}" >&2
+            exit 1
+          fi
+          TAG="ghcr.io/nvidia/cutile-python/${{ matrix.name }}:$(date -u +%Y-%m-%d)-${SHORT_ID}"
+          docker image tag "${IID}" "${TAG}"
+          mkdir -p tags
+          printf '%s\n' "${TAG}" > "tags/${{ matrix.output_key }}.tag"
+          echo "Built ${TAG}"
+
+      - name: Push image
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "${GITHUB_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          TAG="$(cat "tags/${{ matrix.output_key }}.tag")"
+          if docker manifest inspect "${TAG}" >/dev/null 2>&1; then
+            echo "Image ${TAG} already exists"
+            exit 0
+          fi
+          for attempt in 1 2 3; do
+            if [ "${attempt}" -gt 1 ]; then
+              echo "Retrying push of ${TAG} (attempt ${attempt})"
+              sleep 15
+              echo "${GITHUB_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+            fi
+            if docker image push "${TAG}"; then
+              exit 0
+            fi
+          done
+          exit 1
+
+      - name: Upload image tag
+        uses: actions/upload-artifact@v6
+        with:
+          name: image-tag-${{ matrix.output_key }}
+          path: tags/${{ matrix.output_key }}.tag
+          if-no-files-found: error
+          retention-days: 7
+
+  summary:
+    name: Summarize Image Tags
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Download image tags
+        uses: actions/download-artifact@v7
+        with:
+          pattern: image-tag-*
+          path: tags
+          merge-multiple: true
+
+      - name: Write workflow outputs block
+        run: |
+          KEYS=(
+            lint
+            docs
+            build_py311
+            build_py312
+            build_py313
+            build_py314
+            build_py314t
+            build_py315
+            build_py315t
+            test_py311
+            test_py312
+            test_py313
+            test_py314
+            test_py314t
+            test_py315
+            test_py315t
+          )
+          {
+            echo "### Image tags for \`.github/workflows/ci.yml\`"
+            echo ""
+            echo '```yaml'
+            for key in "${KEYS[@]}"; do
+              printf '      %s: %s\n' "${key}" "$(cat "tags/${key}.tag")"
+            done
+            echo '```'
+          } | tee -a "${GITHUB_STEP_SUMMARY}"
