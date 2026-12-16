@@ -4,6 +4,81 @@
 Release Notes
 =============
 
+{#release-1-9-0}
+1.9.0 (2026-12-18)
+------------------
+
+This release adds multicast arrays, which let a kernel store to or atomically
+update every GPU's copy of a multicast array in a process group with a single
+operation, using NVLink multicast. It enables calling convention v3,
+which accepts frozen dataclasses as kernel arguments and `None`, strings, enum
+members, and dtypes as `ct.Constant` arguments. It also adds a `debug_info`
+option to kernel export and fixes several correctness bugs.
+
+### Features
+- Add multicast arrays. Create one on the host from a PyTorch symmetric memory
+  tensor with `ct.multicast_array_from_torch_symmetric_memory()` and pass it to
+  a kernel as a `ct.MulticastArray` argument. Supported dtypes are `int32`,
+  `uint32`, `int64`, `uint64`, `float32`, and `float64`.
+- Add multicast operations that act on every GPU's copy of a multicast array at
+  a given tile index. They require TileIR bytecode version 13.5 or later and a
+  Blackwell (`sm_100`, `sm_103`) or Rubin (`sm_107`) GPU.
+  - {py:func}`ct.multicast_store() <cuda.tile.multicast_store>` stores a tile.
+  - {py:func}`ct.multicast_atomic_store_add() <cuda.tile.multicast_atomic_store_add>`,
+    {py:func}`ct.multicast_atomic_store_max() <cuda.tile.multicast_atomic_store_max>`,
+    {py:func}`ct.multicast_atomic_store_min() <cuda.tile.multicast_atomic_store_min>`,
+    {py:func}`ct.multicast_atomic_store_and() <cuda.tile.multicast_atomic_store_and>`,
+    {py:func}`ct.multicast_atomic_store_or() <cuda.tile.multicast_atomic_store_or>`, and
+    {py:func}`ct.multicast_atomic_store_xor() <cuda.tile.multicast_atomic_store_xor>`
+    perform element-wise atomic read-modify-write operations.
+
+### Python Features
+- Allow frozen dataclass instances as kernel arguments, and `None`, strings,
+  enum members, and dtypes as `ct.Constant` arguments.
+
+### Bug Fixes
+- Fix bytecode encoding of negative `float64` attributes, including the `-inf`
+  identity used by `float64` `max` and `argmax` reductions. These attributes
+  could cause compilation failures or be decoded with the wrong sign.
+- Fix the rounding mode of floor division on unsigned integers.
+- Fix `expr` being evaluated twice in a chained comparison such as
+  `a < expr < b`.
+- Fix loop splitting computing a wrong split point for `if i > c` and
+  `if i <= c` when `c` is the maximum value of the loop index type. The split
+  point `c + 1` wrapped around, so every iteration took the wrong branch and the
+  kernel returned incorrect results.
+- Fix a false `div_by` assumption on the stride of a size-1 dimension. The
+  stride (the constant 1, or a stride passed at launch) was assumed divisible by
+  the number of elements in 16 bytes, which made such kernels undefined under
+  the TileIR specification.
+- `ct.where()` now raises `TileTypeError` instead of `InternalError` for non-broadcastable shapes.
+- Fix concurrent imports of `cuda.tile` failing when `CUDA_TILE_TEMP_DIR`
+  points to a directory that does not exist yet.
+
+### Enhancements
+- Add a `debug_info` option to
+  {py:func}`cuda.tile.compilation.export_kernel`. The default, `"line"`, emits
+  cubin line tables. `"full"` emits device debug information at optimization
+  level 0. Both modes keep source debug metadata in TileIR bytecode. `"none"`
+  omits debug information from both export formats.
+
+### ABI Changes
+- Introduce {py:class}`calling convention v3
+  <cuda.tile.compilation.CallingConvention>` (`cutile_python_v3`), which adds
+  support for the following parameters on top of v2:
+  - Dataclasses, exported with {py:class}`DataclassConstraint
+    <cuda.tile.compilation.DataclassConstraint>`.
+  - Multicast arrays, exported with {py:class}`MulticastArrayConstraint
+    <cuda.tile.compilation.MulticastArrayConstraint>`.
+  - Constants that are `None`, strings, enum members, or dtypes, exported with
+    {py:class}`ConstantConstraint <cuda.tile.compilation.ConstantConstraint>`.
+
+### Preview Package
+- Remove the `cuda-tile-preview` workaround, added in 1.8.1, for `tileiras`
+  failing to find nvJitLink when linking tile libraries from pip-only
+  toolkits. CUDA 13.5 Update 1 fixes the issue, and the `tileiras` extra of
+  `cuda-tile-preview` now requires `cuda-toolkit[tileiras]>=13.5.1`.
+
 {#release-1-8-1}
 1.8.1 (2026-11-12)
 ------------------
