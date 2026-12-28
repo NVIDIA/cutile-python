@@ -6,7 +6,7 @@ from conftest import dtype_id, shape_size_id
 import torch
 import pytest
 
-from util import estimate_bench_iter
+from util import estimate_bench_iter, require_benchmark_memory
 from kernels.vec_add import vec_add
 
 
@@ -39,6 +39,7 @@ def dtype(request):
 @pytest.mark.parametrize("use_gather", [False, True], ids=["load", "gather"])
 @pytest.mark.benchmark(group='vec_add')
 def bench_vec_add(shape, dtype, use_gather, backend, benchmark):
+    require_benchmark_memory(shape, dtype, live_tensors=4)
     if len(shape) == 1:
         n = shape[0]
         a = torch.randn((n,), dtype=dtype, device="cuda:0")

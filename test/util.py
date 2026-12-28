@@ -15,7 +15,7 @@ import pytest
 import torch
 import numpy as np
 from typing import Union, Optional
-from math import ceil
+from math import ceil, prod
 import struct
 from torch.testing import make_tensor
 import cuda.tile as ct
@@ -207,6 +207,18 @@ def benchmark_eager_runner(f, args, kwargs):
         ev_end.synchronize()
         return ev_start.elapsed_time(ev_end) / 1000
     return runner
+
+
+def require_benchmark_memory(shape, dtype, *, live_tensors):
+    # assert_close also needs space for error tensors and boolean masks.
+    numel = prod(shape)
+    required = numel * ((live_tensors + 3) * dtype.itemsize + 4)
+    # Leave room for the CUDA context and allocator overhead.
+    required += required // 8
+    capacity = torch.cuda.get_device_properties(0).total_memory
+    if capacity < required:
+        pytest.skip(f"Benchmark needs about {required / 2**30:.1f} GiB of GPU memory, "
+                    f"device 0 has {capacity / 2**30:.1f} GiB")
 
 
 def estimate_bench_iter(f, tuple_of_args, cudagraph=False):
