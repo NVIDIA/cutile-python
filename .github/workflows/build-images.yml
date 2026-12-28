@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - .github/docker/**
+      - '!.github/docker/*.md'
       - .github/workflows/build-images.yml
       - docs/requirements.txt
       - test/requirements.txt
@@ -16,6 +17,7 @@ on:
     branches: [main]
     paths:
       - .github/docker/**
+      - '!.github/docker/*.md'
       - .github/workflows/build-images.yml
       - docs/requirements.txt
       - test/requirements.txt
