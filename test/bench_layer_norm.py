@@ -10,7 +10,7 @@ import pytest
 
 from kernels.layer_norm import layer_norm_bwd_dwdb, layer_norm_fwd, layer_norm_bwd_dx_partial_dwdb
 from conftest import dtype_id, shape_id
-from util import estimate_bench_iter
+from util import estimate_bench_iter, require_benchmark_memory
 
 
 @pytest.mark.benchmark(group='layer_norm')
@@ -29,6 +29,7 @@ from util import estimate_bench_iter
 ])
 @pytest.mark.parametrize("mode", ["forward", "backward"])
 def bench_layer_norm(shape, dtype, mode, backend, benchmark):
+    require_benchmark_memory(shape, dtype, live_tensors=7 if mode == "backward" else 6)
     weight = torch.randn(shape[-1], dtype=dtype, device='cuda:0', requires_grad=True)
     bias = torch.randn(shape[-1], dtype=dtype, device='cuda:0', requires_grad=True)
     x = -2.3 + 0.5 * torch.randn(shape, dtype=dtype, device='cuda:0')
