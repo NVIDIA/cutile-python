@@ -123,6 +123,22 @@ def test_invalid_index_rank():
         compile(kernel, (nd_tensor(2),))
 
 
+def test_store_invalid_tile_rank():
+    def store_1d_tile_to_2d_array(x):
+        ct.store(x, (0, 0), tile=ct.full((16,), 1, dtype=torch.float32))
+
+    msg = re.escape('Tile rank 1 does not match the array rank 2')
+    with pytest.raises(TileTypeError, match=msg):
+        compile(store_1d_tile_to_2d_array, (nd_tensor(2),))
+
+    def store_2d_tile_to_1d_array(x):
+        ct.store(x, (0,), tile=ct.full((4, 4), 1, dtype=torch.float32))
+
+    msg = re.escape('Tile rank 2 does not match the array rank 1')
+    with pytest.raises(TileTypeError, match=msg):
+        compile(store_2d_tile_to_1d_array, (nd_tensor(1),))
+
+
 def test_tiled_view_invalid_index_rank():
     def kernel(x):
         x.tiled_view((2, 2)).load((0, 0, 0))

@@ -1232,6 +1232,11 @@ def tile_store_impl(array: Var, index: Var, tile: Var, order: Var,
                             f" does not match the array rank {array_ty.ndim}")
 
     tile = implicit_cast(tile, array_ty.dtype, "Stored tile is incompatible with array's dtype")
+    tile_ndim = require_tile_type(tile).ndim
+    if tile_ndim not in (0, array_ty.ndim):
+        raise TileTypeError(f"Tile rank {tile_ndim}"
+                            f" does not match the array rank {array_ty.ndim}")
+
     order = require_constant_axis_order(order, array_ty.ndim)
     inbounds = _check_bounds_to_inbounds(check_bounds, array_ty.ndim)
     mem_order = require_constant_enum(memory_order, MemoryOrder)
